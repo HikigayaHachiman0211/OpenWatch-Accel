@@ -1,0 +1,57 @@
+{
+  "description": "OpenWatch community-server endpoints. Only enabled entries are installed into the dedicated TUN route. Keep the list in sync with the server picker; DNS names are intentionally not expanded here.",
+  "ports": {
+    "tcp": [13724, 13726],
+    "udp": [13730]
+  },
+  "servers": [
+    {
+      "id": "sg-1",
+      "name": "OpenWatch SG (default)",
+      "ip": "35.213.172.108",
+      "enabled": true
+    },
+    {
+      "id": "server-2",
+      "name": "OpenWatch community server 2",
+      "ip": "188.186.15.103",
+      "enabled": false
+    },
+    {
+      "id": "server-3",
+      "name": "OpenWatch community server 3",
+      "ip": "35.207.93.2",
+      "enabled": false
+    },
+    {
+      "id": "server-4",
+      "name": "OpenWatch community server 4",
+      "ip": "62.83.128.108",
+      "enabled": false
+    },
+    {
+      "id": "server-5",
+      "name": "OpenWatch community server 5",
+      "ip": "172.234.43.81",
+      "enabled": false
+    },
+    {
+      "id": "server-6",
+      "name": "OpenWatch community server 6",
+      "ip": "203.84.232.104",
+      "enabled": false
+    },
+    {
+      "id": "cn-sh",
+      "name": "OpenWatch China Shanghai (Tencent Cloud)",
+      "ip": "150.158.106.142",
+      "enabled": false
+    },
+    {
+      "id": "cn-jn",
+      "name": "OpenWatch China Jinan (GBS)",
+      "ip": "43.249.194.61",
+      "enabled": false
+    }
+  ]
+}

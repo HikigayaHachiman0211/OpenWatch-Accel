@@ -1,0 +1,44 @@
+# ---- Rust build output ----
+/ow_launcher_ui/target/
+**/*.rs.bk
+**/*.pdb
+
+# ---- Local runtime configuration (machine-specific paths) ----
+/openwatch_launcher_config.json
+/accelerator_adapt/config.local.json
+
+# ---- Accelerator runtime state: logs, PIDs, temp node credentials ----
+/accelerator_adapt/state/
+**/state/
+*.log
+*.pid
+
+# ---- Third-party binaries & runtime (not part of this source repo) ----
+/accelerator_adapt/bin/*
+!/accelerator_adapt/bin/README.md
+/accelerator_adapt/runtime/
+/Netch/
+
+# ---- Packaged outputs (publish via Releases, not git) ----
+/dist/
+*.exe
+*.dll
+*.zip
+*.7z
+*.rar
+
+# ---- Local scratch ----
+/%SystemDrive%/
+
+*.tmp
+*.bak
+*.swp
+.env
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# ---- Python cache ----
+__pycache__/
+*.pyc

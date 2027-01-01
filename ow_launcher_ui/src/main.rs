@@ -1,0 +1,2384 @@
+#![windows_subsystem = "windows"]
+
+mod backend;
+mod icons;
+mod theme;
+
+use backend::{
+    apply_tank_region_fix, collect_status, detect_leigod_log_dir, detect_node_exe, detect_uu_dir,
+    discover_launchers, is_elevated, join_log_root, local_hms, open_path, read_player_client_settings,
+    region_by_key, region_short_name, relaunch_as_admin, set_clipboard_text, spawn_accel_worker,
+    spawn_standalone_doctor_worker, workspace_root, AccelMode, LauncherOption, RegionOption,
+    StatusSnapshot, UserConfig, WorkerEvent, GUIDE_SERVERS, REGIONS,
+};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{
+    button, column, container, image, pick_list, row, scrollable, space, stack, text, text_input,
+    toggler,
+};
+use iced::{window, Color, Element, Font, Length, Padding, Size, Subscription, Task, Theme};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+const FONT_UI: Font = Font::with_name("Microsoft YaHei UI");
+const FONT_MONO: Font = Font::with_name("Consolas");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Dashboard,
+    Guide,
+    Settings,
+    Logs,
+}
+
+#[derive(Debug, Clone)]
+enum ModalKind {
+    Info { title: String, body: String },
+    Confirm { title: String, body: String, action: ConfirmAction },
+}
+
+#[derive(Debug, Clone)]
+enum ConfirmAction {
+    ElevateAndRestart,
+    StartIgnoringBnet { open_launcher: bool },
+    StartIgnoringClash { open_launcher: bool },
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    SwitchTab(NavTab),
+    SelectMode(AccelMode),
+    SelectLauncher(LauncherOption),
+    SelectRegion(RegionOption),
+    BrowseLauncher,
+    ToggleMihomo(bool),
+    ToggleAutoFollow(bool),
+    ToggleOopz(bool),
+    StartClicked { open_launcher: bool },
+    StopClicked,
+    DoctorClicked,
+    RefreshClicked,
+    ElevateClicked,
+    OpenLogsFolder,
+    CopyLogs,
+    ClearLogs,
+    FixTankRegion,
+    OpenGuideDoc,
+    CopyText { label: String, value: String },
+    SettingsFieldChanged(usize, String),
+    SettingsPickFile(usize),
+    SettingsPickFolder(usize),
+    SettingsSave,
+    SettingsResetAuto,
+    ModalConfirm,
+    ModalDismiss,
+    PollTick,
+    DrainWorkerTick,
+    StatusLoaded(StatusSnapshot),
+}
+
+struct App {
+    root: PathBuf,
+    cfg: UserConfig,
+    draft_cfg: UserConfig,
+    accel_script: PathBuf,
+    uu_cli: PathBuf,
+    join_logs: PathBuf,
+
+    tab: NavTab,
+    launchers: Vec<LauncherOption>,
+    selected_launcher: Option<LauncherOption>,
+    selected_region: RegionOption,
+
+    mode: AccelMode,
+    use_mihomo: bool,
+    auto_follow_server: bool,
+    with_oopz: bool,
+    busy: bool,
+    refreshing: bool,
+
+    status: StatusSnapshot,
+    last_seen_launcher_server: Option<String>,
+    pending_auto_switch_region: Option<String>,
+    last_auto_switch_target: Option<String>,
+    auto_switch_wait_logged: bool,
+
+    logs: Vec<String>,
+    toast: Option<(String, bool)>,
+    modal: Option<ModalKind>,
+
+    app_icon_handle: image::Handle,
+    worker_tx: Sender<WorkerEvent>,
+    worker_rx: Receiver<WorkerEvent>,
+}
+
+impl App {
+    fn boot() -> (Self, Task<Message>) {
+        let root = workspace_root();
+        let cfg = UserConfig::load(&root);
+        let accel_script = root.join(r"accelerator_adapt\scripts\OpenWatchAccel.ps1");
+        let uu_cli = root.join(r"accelerator_adapt\bin\uu-cli.exe");
+        let join_logs = join_log_root();
+        let netch_root = cfg.resolved_netch_root(&root);
+        let accel_root = root.join("accelerator_adapt");
+
+        let launchers = discover_launchers(&root, &cfg);
+        let selected_launcher = launchers.first().cloned();
+
+        let has_accel = accel_script.exists();
+        let has_mihomo = accel_root.join(r"bin\mihomo.exe").exists();
+        let has_netch = netch_root.join("Netch.App.exe").exists();
+        let has_node = detect_node_exe(&accel_root, &cfg.node_path).is_some();
+        let has_leigod_log = detect_leigod_log_dir(&cfg.leigod_path).is_some();
+        let has_uu = detect_uu_dir(&cfg.uu_path).is_some();
+
+        let (srv, gp, la) = read_player_client_settings();
+        let detected = srv.as_deref().and_then(backend::map_server_to_region);
+        let selected_region = detected.map(region_by_key).unwrap_or(REGIONS[0]);
+
+        let initial_status = StatusSnapshot {
+            admin: is_elevated(),
+            accel_available: has_accel,
+            mihomo_exists: has_mihomo,
+            node_exists: has_node,
+            leigod_log_found: has_leigod_log,
+            uu_installed: has_uu,
+            netch_exists: has_netch,
+            launcher_server: srv,
+            detected_region: detected.map(str::to_string),
+            game_path: gp.clone(),
+            launch_args: la.clone(),
+            ..Default::default()
+        };
+
+        let mut logs = Vec::new();
+        let push_log = |buf: &mut Vec<String>, s: &str| {
+            buf.push(format!("[{}] {}", local_hms(), s));
+        };
+        if has_accel {
+            push_log(
+                &mut logs,
+                "就绪。默认「雷神 + 内置 Mihomo TUN + 自动跟随启动器换服」（OOPZ 默认关闭）。",
+            );
+            if !has_node {
+                push_log(
+                    &mut logs,
+                    "[提示] 未检测到 Node.js：使用雷神/UU 加速前请安装 Node.js LTS 或完整解压便携包。",
+                );
+            }
+        } else {
+            push_log(
+                &mut logs,
+                "就绪（免提权国服轻量版）。直接点「一键打开 OpenWatch 启动器」即可开玩。",
+            );
+        }
+        if let Some(ref g) = gp {
+            if g.to_ascii_lowercase().ends_with("overwatch launcher.exe") {
+                push_log(
+                    &mut logs,
+                    "[注意] 游戏路径指向了 Overwatch Launcher.exe，请改选 Overwatch\\_retail_\\Overwatch.exe！",
+                );
+            } else if !Path::new(g).exists() {
+                push_log(&mut logs, &format!("[注意] 已配置的游戏路径不存在：{}", g));
+            }
+        } else {
+            push_log(
+                &mut logs,
+                "首次使用可切到左侧「新手与区服」核对体检状态并一键复制国服上海/济南地址。",
+            );
+        }
+        if let Some(ref a) = la {
+            if a.contains("- -tank_Region") {
+                push_log(
+                    &mut logs,
+                    "[注意] Launch arguments 存在空格拼写错误（- -tank_Region），点「一键补全防黑屏」即可自动修复！",
+                );
+            }
+        }
+        if has_accel {
+            push_log(&mut logs, "提示：玩完记得点「停止并暂停计时」，防止雷神后台持续扣时长。");
+        }
+
+        let (worker_tx, worker_rx) = mpsc::channel();
+        let mut app = Self {
+            root: root.clone(),
+            draft_cfg: cfg.clone(),
+            cfg,
+            accel_script,
+            uu_cli,
+            join_logs,
+            tab: NavTab::Dashboard,
+            launchers,
+            selected_launcher,
+            selected_region,
+            mode: if has_accel {
+                AccelMode::Leigod
+            } else {
+                AccelMode::Direct
+            },
+            use_mihomo: has_mihomo,
+            auto_follow_server: true,
+            with_oopz: false,
+            busy: false,
+            refreshing: false,
+            status: initial_status,
+            last_seen_launcher_server: None,
+            pending_auto_switch_region: None,
+            last_auto_switch_target: None,
+            auto_switch_wait_logged: false,
+            logs,
+            toast: None,
+            modal: None,
+            app_icon_handle: icons::app_icon_image_handle(),
+            worker_tx,
+            worker_rx,
+        };
+        let task = app.trigger_refresh();
+        (app, task)
+    }
+
+    fn title(&self) -> String {
+        if self.status.accel_available {
+            "OpenWatch 一键加速启动器".to_string()
+        } else {
+            "OpenWatch 国服 / 社区服一键助手".to_string()
+        }
+    }
+
+    fn theme(&self) -> Theme {
+        theme::app_theme()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let poll = iced::time::every(Duration::from_secs(4)).map(|_| Message::PollTick);
+        if self.busy {
+            let drain =
+                iced::time::every(Duration::from_millis(65)).map(|_| Message::DrainWorkerTick);
+            Subscription::batch([poll, drain])
+        } else {
+            poll
+        }
+    }
+
+    fn log(&mut self, msg: impl AsRef<str>) {
+        self.logs.push(format!("[{}] {}", local_hms(), msg.as_ref()));
+        if self.logs.len() > 800 {
+            let drop_n = self.logs.len() - 600;
+            self.logs.drain(0..drop_n);
+        }
+    }
+
+    fn trigger_refresh(&mut self) -> Task<Message> {
+        if self.refreshing {
+            return Task::none();
+        }
+        self.refreshing = true;
+        let root = self.root.clone();
+        let uu_cli = self.uu_cli.clone();
+        let cfg = self.cfg.clone();
+        Task::perform(
+            async move {
+                let handle = std::thread::spawn(move || collect_status(&root, &uu_cli, &cfg));
+                handle.join().unwrap_or_default()
+            },
+            Message::StatusLoaded,
+        )
+    }
+
+    fn start_accel_or_direct(&mut self, open_launcher: bool, skip_bnet: bool, skip_clash: bool) {
+        if self.busy {
+            self.log("当前已有任务正在执行，请稍候...");
+            return;
+        }
+        let mut launch_target: Option<PathBuf> = None;
+        if open_launcher {
+            let Some(ref sel) = self.selected_launcher else {
+                self.modal = Some(ModalKind::Info {
+                    title: "请选择启动器".into(),
+                    body: "未选中 OpenWatchLauncher.exe，请先点击「浏览...」手动选择。".into(),
+                });
+                return;
+            };
+            if !sel.path.exists() {
+                self.modal = Some(ModalKind::Info {
+                    title: "启动器文件缺失".into(),
+                    body: format!("找不到选中的启动器：\n{}", sel.path.display()),
+                });
+                return;
+            }
+            if !skip_bnet && self.status.bnet_running {
+                self.modal = Some(ModalKind::Confirm {
+                    title: "检测到暴雪战网仍在运行".into(),
+                    body: "战网未彻底退出可能会导致 OW1 进游戏黑屏或报错。\n仍要继续启动吗？".into(),
+                    action: ConfirmAction::StartIgnoringBnet { open_launcher },
+                });
+                return;
+            }
+            if self.mode == AccelMode::Direct {
+                open_path(&sel.path);
+                self.log(format!("直连模式：已启动 {}", sel.path.display()));
+                self.toast = Some(("已打开 OpenWatch 启动器（直连模式）".into(), true));
+                return;
+            }
+            launch_target = Some(sel.path.clone());
+        } else if self.mode == AccelMode::Direct {
+            self.modal = Some(ModalKind::Info {
+                title: "提示".into(),
+                body: "当前选的是「直连启动」，无需开启加速。\n请先选择「雷神加速」或「UU 加速」。".into(),
+            });
+            return;
+        }
+
+        if !self.status.admin {
+            self.modal = Some(ModalKind::Confirm {
+                title: "需要管理员权限".into(),
+                body: "开启加速（内置 Mihomo TUN 或 Netch 进程模式）需要管理员权限。\n是否立即以管理员身份重启本程序？".into(),
+                action: ConfirmAction::ElevateAndRestart,
+            });
+            return;
+        }
+        if !skip_clash && self.status.clash_tun_up {
+            self.modal = Some(ModalKind::Confirm {
+                title: "检测到代理 TUN 冲突".into(),
+                body: "检测到 Clash Verge 的 TUN 模式（Meta）正在开启，与游戏虚拟网卡同时运行可能导致断连。\n仍要继续吗？".into(),
+                action: ConfirmAction::StartIgnoringClash { open_launcher },
+            });
+            return;
+        }
+        if !self.accel_script.exists() {
+            self.modal = Some(ModalKind::Info {
+                title: "未包含加速组件".into(),
+                body: "当前为国服免提权轻量模式，未携带加速脚本。\n请改选「直连启动」，或使用完整便携工具包。".into(),
+            });
+            return;
+        }
+        if !self.status.node_exists {
+            self.modal = Some(ModalKind::Info {
+                title: "缺少 Node.js 运行环境".into(),
+                body: "开启雷神/UU 加速桥需要 Node.js LTS（22+）。\n请完整解压自带绿色 Node.js 的便携工具包，或在「路径与环境」指定 node.exe。".into(),
+            });
+            return;
+        }
+        if !self.use_mihomo && !self.status.netch_exists {
+            self.modal = Some(ModalKind::Info {
+                title: "未检测到 Netch".into(),
+                body: "当前未安装 Netch。\n请打开「免 Netch · 内置 Mihomo TUN」开关后再试！".into(),
+            });
+            return;
+        }
+        if !self.use_mihomo && self.with_oopz {
+            self.log("[提示] Netch 模式下如需同时加速 OOPZ，请在 Netch 切到组合场景（Ctrl+Alt+Shift+F11/F12）；内置 Mihomo 模式会自动分流 OOPZ。");
+        }
+
+        let provider = match self.mode {
+            AccelMode::Leigod => "leigod",
+            AccelMode::Uu => {
+                if let Some(ref g) = self.status.uu_active_game {
+                    if !g.contains("守望先锋") {
+                        self.modal = Some(ModalKind::Info {
+                            title: "UU 占用保护".into(),
+                            body: format!(
+                                "UU 当前正在加速「{}」。\n为避免中断你正在玩的游戏，请先在 UU 停掉该加速，或改选「雷神加速」。",
+                                g
+                            ),
+                        });
+                        return;
+                    }
+                }
+                "uu"
+            }
+            AccelMode::Direct => unreachable!(),
+        };
+
+        let frontend = if self.use_mihomo { "mihomo" } else { "netch" };
+        let fe_lbl = if self.use_mihomo { "内置Mihomo" } else { "Netch" };
+        let title = if open_launcher {
+            format!(
+                "开启 {} [{}] + {} 加速并打开启动器",
+                provider, self.selected_region.label, fe_lbl
+            )
+        } else {
+            format!(
+                "仅开启 {} [{}] + {} 加速（不启动启动器）",
+                provider, self.selected_region.label, fe_lbl
+            )
+        };
+
+        let mut args = vec![
+            "-Action".into(),
+            "start".into(),
+            "-Provider".into(),
+            provider.into(),
+            "-Frontend".into(),
+            frontend.into(),
+            "-Region".into(),
+            self.selected_region.key.into(),
+        ];
+        if self.use_mihomo && self.with_oopz {
+            args.push("-WithOopz".into());
+            if let Some(p) = self.status.oopz_proxy_port {
+                args.push("-OopzProxyPort".into());
+                args.push(p.to_string());
+            }
+        }
+        self.cfg.append_ps_args(&mut args);
+        self.launch_worker(&title, args, launch_target);
+    }
+
+    fn launch_worker(&mut self, title: &str, args: Vec<String>, launch_after: Option<PathBuf>) {
+        self.busy = true;
+        self.log(format!("=== {} ===", title));
+        spawn_accel_worker(
+            self.accel_script.clone(),
+            args,
+            launch_after,
+            self.worker_tx.clone(),
+        );
+    }
+
+    fn trigger_auto_switch(&mut self, target_reg: &str) {
+        let provider = match self.status.active_provider.as_deref() {
+            Some("uu") => "uu",
+            Some("leigod") => "leigod",
+            _ => match self.mode {
+                AccelMode::Uu => "uu",
+                _ => "leigod",
+            },
+        };
+        let frontend = match self.status.active_frontend.as_deref() {
+            Some("netch") => "netch",
+            Some("mihomo") => "mihomo",
+            _ => {
+                if self.use_mihomo {
+                    "mihomo"
+                } else {
+                    "netch"
+                }
+            }
+        };
+        let from_lbl = self
+            .status
+            .active_region
+            .as_deref()
+            .map(region_short_name)
+            .unwrap_or("旧区服");
+        let to_lbl = region_short_name(target_reg);
+        let title = format!("自动换服：{} [{} → {}]", provider, from_lbl, to_lbl);
+        let mut args = vec![
+            "-Action".into(),
+            "start".into(),
+            "-Provider".into(),
+            provider.into(),
+            "-Frontend".into(),
+            frontend.into(),
+            "-Region".into(),
+            target_reg.into(),
+        ];
+        if frontend == "mihomo" && self.with_oopz {
+            args.push("-WithOopz".into());
+            if let Some(p) = self.status.oopz_proxy_port {
+                args.push("-OopzProxyPort".into());
+                args.push(p.to_string());
+            }
+        }
+        self.cfg.append_ps_args(&mut args);
+        self.last_auto_switch_target = Some(target_reg.to_string());
+        self.pending_auto_switch_region = None;
+        self.auto_switch_wait_logged = false;
+        self.launch_worker(&title, args, None);
+    }
+
+    fn update(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::SwitchTab(tab) => {
+                self.tab = tab;
+                if tab == NavTab::Settings {
+                    self.draft_cfg = self.cfg.clone();
+                }
+                Task::none()
+            }
+            Message::SelectMode(m) => {
+                self.mode = m;
+                Task::none()
+            }
+            Message::SelectLauncher(l) => {
+                self.selected_launcher = Some(l);
+                Task::none()
+            }
+            Message::SelectRegion(r) => {
+                self.selected_region = r;
+                Task::none()
+            }
+            Message::BrowseLauncher => {
+                if let Some(chosen) = rfd::FileDialog::new()
+                    .set_title("选择 OpenWatchLauncher.exe")
+                    .set_directory(&self.root)
+                    .add_filter("可执行文件", &["exe"])
+                    .pick_file()
+                {
+                    let opt = LauncherOption {
+                        label: format!("自定义 - {}", chosen.display()),
+                        path: chosen.clone(),
+                    };
+                    self.launchers.push(opt.clone());
+                    self.selected_launcher = Some(opt);
+                    self.log(format!("已选择自定义启动器: {}", chosen.display()));
+                }
+                Task::none()
+            }
+            Message::ToggleMihomo(v) => {
+                self.use_mihomo = v;
+                Task::none()
+            }
+            Message::ToggleAutoFollow(v) => {
+                self.auto_follow_server = v;
+                if v {
+                    self.log("[自动换服] 已开启：在 OpenWatch 启动器切服时会自动同步并切换加速节点。");
+                    if let Some(reg) = self.status.detected_region.clone() {
+                        self.selected_region = region_by_key(&reg);
+                        let accel_live =
+                            self.status.mihomo_tun_up || self.status.netch_pid.is_some();
+                        if accel_live
+                            && self
+                                .status
+                                .active_region
+                                .as_deref()
+                                .is_some_and(|cur| cur != reg.as_str())
+                        {
+                            self.pending_auto_switch_region = Some(reg);
+                            self.last_auto_switch_target = None;
+                            return self.trigger_refresh();
+                        }
+                    }
+                } else {
+                    self.pending_auto_switch_region = None;
+                    self.log("[自动换服] 已关闭：将完全按你手动选择的区服加速。");
+                }
+                Task::none()
+            }
+            Message::ToggleOopz(v) => {
+                self.with_oopz = v;
+                Task::none()
+            }
+            Message::StartClicked { open_launcher } => {
+                if !open_launcher && !self.status.accel_available {
+                    return self.update(Message::FixTankRegion);
+                }
+                self.start_accel_or_direct(open_launcher, false, false);
+                Task::none()
+            }
+            Message::StopClicked => {
+                if !self.status.accel_available {
+                    self.tab = NavTab::Guide;
+                    return Task::none();
+                }
+                if !self.status.admin {
+                    self.modal = Some(ModalKind::Info {
+                        title: "需要管理员权限".into(),
+                        body: "停止加速与断开虚拟网卡/Netch 场景需要管理员权限。\n请先点左下角「未提权 · 点此提权」。".into(),
+                    });
+                    return Task::none();
+                }
+                if self.busy {
+                    self.log("当前已有任务正在执行，请稍候...");
+                    return Task::none();
+                }
+                let mut args = vec![
+                    "-Action".into(),
+                    "stop".into(),
+                    "-Provider".into(),
+                    "all".into(),
+                    "-Frontend".into(),
+                    "netch".into(),
+                ];
+                self.cfg.append_ps_args(&mut args);
+                self.launch_worker("停止 OpenWatch 加速并暂停雷神计时", args, None);
+                Task::none()
+            }
+            Message::DoctorClicked => {
+                if self.busy {
+                    self.log("当前已有任务正在执行，请稍候...");
+                    return Task::none();
+                }
+                if self.accel_script.exists() {
+                    let mut args = vec![
+                        "-Action".into(),
+                        "doctor".into(),
+                        "-Frontend".into(),
+                        if self.use_mihomo {
+                            "mihomo".into()
+                        } else {
+                            "netch".into()
+                        },
+                        "-Region".into(),
+                        self.selected_region.key.into(),
+                    ];
+                    if self.with_oopz {
+                        args.push("-WithOopz".into());
+                        if let Some(p) = self.status.oopz_proxy_port {
+                            args.push("-OopzProxyPort".into());
+                            args.push(p.to_string());
+                        }
+                    }
+                    self.cfg.append_ps_args(&mut args);
+                    self.launch_worker("环境自检 (doctor)", args, None);
+                } else {
+                    self.busy = true;
+                    self.log("=== 国服 / 社区服直连体检与测速 ===");
+                    let ls: Vec<(String, bool)> = self
+                        .launchers
+                        .iter()
+                        .map(|l| (l.path.display().to_string(), l.path.exists()))
+                        .collect();
+                    spawn_standalone_doctor_worker(
+                        ls,
+                        self.status.clone(),
+                        self.worker_tx.clone(),
+                    );
+                }
+                Task::none()
+            }
+            Message::RefreshClicked => {
+                self.log("正在刷新运行状态...");
+                self.trigger_refresh()
+            }
+            Message::ElevateClicked => {
+                if relaunch_as_admin("--no-elevate") {
+                    std::process::exit(0);
+                }
+                Task::none()
+            }
+            Message::OpenLogsFolder => {
+                let target = if self.join_logs.exists() {
+                    &self.join_logs
+                } else {
+                    &self.root
+                };
+                open_path(target);
+                Task::none()
+            }
+            Message::CopyLogs => {
+                let txt = self.logs.join("\r\n");
+                if !txt.is_empty() {
+                    set_clipboard_text(&txt);
+                    self.toast = Some(("✓ 已复制全部运行日志到剪贴板".into(), true));
+                }
+                Task::none()
+            }
+            Message::ClearLogs => {
+                self.logs.clear();
+                Task::none()
+            }
+            Message::FixTankRegion => {
+                match apply_tank_region_fix() {
+                    Ok(val) => {
+                        self.status.launch_args = Some(val.clone());
+                        self.log(format!("[防黑屏] 已一键写入启动参数：{}", val));
+                        self.toast = Some((format!("✓ 已写入防黑屏参数：{}", val), true));
+                    }
+                    Err(e) => {
+                        self.toast = Some((format!("写入失败：{}", e), false));
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenGuideDoc => {
+                let cn_md = self.root.join("国服开玩指南（先看我）.md");
+                let md = self.root.join("小白极速开玩指南.md");
+                let txt = self.root.join("README_给朋友先看.txt");
+                if cn_md.exists() {
+                    open_path(&cn_md);
+                } else if md.exists() {
+                    open_path(&md);
+                } else if txt.exists() {
+                    open_path(&txt);
+                } else {
+                    self.toast = Some(("当前目录未找到指南文档，可直接参考本页说明".into(), false));
+                }
+                Task::none()
+            }
+            Message::CopyText { label, value } => {
+                set_clipboard_text(&value);
+                self.toast = Some((format!("✓ 已复制 {}：{}", label, value), true));
+                Task::none()
+            }
+            Message::SettingsFieldChanged(idx, val) => {
+                match idx {
+                    0 => self.draft_cfg.launcher_path = val,
+                    1 => self.draft_cfg.game_path = val,
+                    2 => self.draft_cfg.leigod_path = val,
+                    3 => self.draft_cfg.uu_path = val,
+                    4 => self.draft_cfg.node_path = val,
+                    5 => self.draft_cfg.netch_path = val,
+                    6 => self.draft_cfg.oopz_proxy_port = val,
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::SettingsPickFile(idx) => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_title("选择可执行文件")
+                    .set_directory(&self.root)
+                    .add_filter("可执行文件", &["exe"])
+                    .pick_file()
+                {
+                    return self.update(Message::SettingsFieldChanged(
+                        idx,
+                        p.to_string_lossy().to_string(),
+                    ));
+                }
+                Task::none()
+            }
+            Message::SettingsPickFolder(idx) => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_title("选择安装目录")
+                    .set_directory(&self.root)
+                    .pick_folder()
+                {
+                    return self.update(Message::SettingsFieldChanged(
+                        idx,
+                        p.to_string_lossy().to_string(),
+                    ));
+                }
+                Task::none()
+            }
+            Message::SettingsSave => {
+                let cleaned = UserConfig {
+                    launcher_path: self.draft_cfg.launcher_path.trim().to_string(),
+                    game_path: self.draft_cfg.game_path.trim().to_string(),
+                    leigod_path: self.draft_cfg.leigod_path.trim().to_string(),
+                    uu_path: self.draft_cfg.uu_path.trim().to_string(),
+                    node_path: self.draft_cfg.node_path.trim().to_string(),
+                    netch_path: self.draft_cfg.netch_path.trim().to_string(),
+                    oopz_proxy_port: self.draft_cfg.oopz_proxy_port.trim().to_string(),
+                };
+                match cleaned.save(&self.root) {
+                    Ok(()) => {
+                        self.cfg = cleaned.clone();
+                        self.draft_cfg = cleaned;
+                        self.launchers = discover_launchers(&self.root, &self.cfg);
+                        self.selected_launcher = self.launchers.first().cloned();
+                        self.log("已保存自定义路径设置，正在重新检测环境...");
+                        self.toast = Some(("✓ 路径设置已保存并重新检测环境".into(), true));
+                        self.trigger_refresh()
+                    }
+                    Err(e) => {
+                        self.toast = Some((format!("保存失败：{}", e), false));
+                        Task::none()
+                    }
+                }
+            }
+            Message::SettingsResetAuto => {
+                self.draft_cfg = UserConfig::default();
+                self.toast = Some(("已清空所有路径，点击「保存并刷新」即可恢复全自动检测".into(), true));
+                Task::none()
+            }
+            Message::ModalDismiss => {
+                self.modal = None;
+                Task::none()
+            }
+            Message::ModalConfirm => {
+                let modal = self.modal.take();
+                if let Some(ModalKind::Confirm { action, .. }) = modal {
+                    match action {
+                        ConfirmAction::ElevateAndRestart => {
+                            if relaunch_as_admin("--no-elevate") {
+                                std::process::exit(0);
+                            }
+                        }
+                        ConfirmAction::StartIgnoringBnet { open_launcher } => {
+                            self.start_accel_or_direct(open_launcher, true, false);
+                        }
+                        ConfirmAction::StartIgnoringClash { open_launcher } => {
+                            self.start_accel_or_direct(open_launcher, true, true);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::PollTick => {
+                if !self.busy {
+                    self.trigger_refresh()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::DrainWorkerTick => {
+                let mut need_refresh = false;
+                while let Ok(ev) = self.worker_rx.try_recv() {
+                    match ev {
+                        WorkerEvent::Log(line) => self.log(line),
+                        WorkerEvent::Done { code, launch_after } => {
+                            self.busy = false;
+                            need_refresh = true;
+                            if code == 0 {
+                                self.log("任务完成（退出码 0）。");
+                                self.toast = Some(("✓ 操作已成功完成".into(), true));
+                                if let Some(exe) = launch_after {
+                                    if exe.exists() {
+                                        open_path(&exe);
+                                        self.log(format!(
+                                            "已启动 OpenWatch 启动器: {}",
+                                            exe.display()
+                                        ));
+                                    }
+                                }
+                            } else {
+                                self.log(format!(
+                                    "任务未成功（退出码 {}），请查看上方日志。",
+                                    code
+                                ));
+                                self.toast = Some((
+                                    format!("任务未成功（退出码 {}），请查看运行日志", code),
+                                    false,
+                                ));
+                            }
+                        }
+                    }
+                }
+                if need_refresh {
+                    self.trigger_refresh()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::StatusLoaded(snap) => {
+                self.refreshing = false;
+                let prev_srv = self.last_seen_launcher_server.clone();
+                let new_srv = snap.launcher_server.clone();
+                let detected = snap.detected_region.clone();
+                let accel_live = snap.mihomo_tun_up || snap.netch_pid.is_some();
+                self.status = snap;
+
+                if new_srv != prev_srv {
+                    self.last_seen_launcher_server = new_srv.clone();
+                    self.last_auto_switch_target = None;
+                    self.auto_switch_wait_logged = false;
+                    if self.auto_follow_server {
+                        if let (Some(srv_str), Some(reg_key)) =
+                            (new_srv.as_deref(), detected.as_deref())
+                        {
+                            self.selected_region = region_by_key(reg_key);
+                            if prev_srv.is_none() {
+                                self.log(format!(
+                                    "[自动识别] 检测到启动器当前服务器：{} → 已对齐区服「{}」",
+                                    srv_str,
+                                    region_short_name(reg_key)
+                                ));
+                            } else {
+                                self.log(format!(
+                                    "[自动识别] 检测到启动器切换服务器：{} → 区服已同步为「{}」",
+                                    srv_str,
+                                    region_short_name(reg_key)
+                                ));
+                            }
+                            if accel_live
+                                && self
+                                    .status
+                                    .active_region
+                                    .as_deref()
+                                    .is_some_and(|cur| cur != reg_key)
+                            {
+                                self.pending_auto_switch_region = Some(reg_key.to_string());
+                            }
+                        }
+                    }
+                }
+
+                if self.auto_follow_server
+                    && !self.busy
+                    && accel_live
+                    && self.status.admin
+                    && self.status.accel_available
+                    && self.status.node_exists
+                {
+                    if let Some(target_reg) = self.pending_auto_switch_region.clone() {
+                        if self.status.active_region.as_deref() == Some(target_reg.as_str()) {
+                            self.pending_auto_switch_region = None;
+                            self.auto_switch_wait_logged = false;
+                        } else if let Some(ow_pid) = self.status.ow_pid {
+                            if !self.auto_switch_wait_logged {
+                                self.log(format!(
+                                    "[自动换服] 目标服已变为「{}」，但游戏正在运行中（PID {}），为防断线将在退出游戏后自动切换节点。",
+                                    region_short_name(&target_reg),
+                                    ow_pid
+                                ));
+                                self.auto_switch_wait_logged = true;
+                            }
+                        } else if self.last_auto_switch_target.as_deref()
+                            != Some(target_reg.as_str())
+                        {
+                            self.log(format!(
+                                "[自动换服] 正在将加速节点自动切换为「{}」...",
+                                region_short_name(&target_reg)
+                            ));
+                            self.trigger_auto_switch(&target_reg);
+                        }
+                    }
+                }
+                Task::none()
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Views
+    // -----------------------------------------------------------------------
+
+    fn view(&self) -> Element<'_, Message> {
+        let sidebar = self.view_sidebar();
+        let page: Element<'_, Message> = match self.tab {
+            NavTab::Dashboard => self.view_dashboard(),
+            NavTab::Guide => self.view_guide(),
+            NavTab::Settings => self.view_settings(),
+            NavTab::Logs => self.view_logs(),
+        };
+
+        let main_col = column![page]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        let sidebar_divider = container(space::vertical())
+            .width(Length::Fixed(1.0))
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(theme::BORDER_DIVIDER.into()),
+                ..Default::default()
+            });
+
+        let shell = container(
+            row![
+                sidebar,
+                sidebar_divider,
+                container(main_col)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(20)
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .style(theme::canvas_style)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        if let Some(ref modal) = self.modal {
+            stack![shell, self.view_modal(modal)].into()
+        } else {
+            shell.into()
+        }
+    }
+
+    fn view_sidebar(&self) -> Element<'_, Message> {
+        let brand = row![
+            image(self.app_icon_handle.clone())
+                .width(Length::Fixed(42.0))
+                .height(Length::Fixed(42.0)),
+            column![
+                text("OpenWatch")
+                    .size(18)
+                    .color(theme::TEXT_PRIMARY)
+                    .font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                text(if self.status.accel_available {
+                    "OW1 1.74 加速启动器"
+                } else {
+                    "OW1 1.74 国服助手"
+                })
+                .size(11)
+                .color(theme::TEXT_MUTED),
+            ]
+            .spacing(2),
+        ]
+        .spacing(11)
+        .align_y(Vertical::Center);
+
+        let nav_item = |tab: NavTab, svg_data: &'static [u8], label: &'static str, badge: Option<String>| {
+            let active = self.tab == tab;
+            let icon_col = if active {
+                theme::AMBER_HI
+            } else {
+                theme::TEXT_SECONDARY
+            };
+            let mut inner = row![
+                icons::svg_icon(svg_data, 17.0, icon_col),
+                text(label).size(14),
+                space::horizontal(),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center);
+            if let Some(b) = badge {
+                inner = inner.push(
+                    container(text(b).size(10).color(theme::TEXT_SECONDARY))
+                        .padding([2, 6])
+                        .style(theme::badge_style(
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+                            theme::BORDER_SUBTLE,
+                        )),
+                );
+            }
+            button(inner)
+                .width(Length::Fill)
+                .padding([10, 12])
+                .style(theme::nav_button_style(active))
+                .on_press(Message::SwitchTab(tab))
+        };
+
+        let log_count = if self.logs.is_empty() {
+            None
+        } else {
+            Some(self.logs.len().to_string())
+        };
+
+        let nav_list = column![
+            nav_item(NavTab::Dashboard, icons::ZAP, "加速与启动", None),
+            nav_item(NavTab::Guide, icons::COMPASS, "新手与区服", Some("7 服".into())),
+            nav_item(NavTab::Settings, icons::SLIDERS, "路径与环境", None),
+            nav_item(NavTab::Logs, icons::TERMINAL, "运行日志", log_count),
+        ]
+        .spacing(6);
+
+        // Live Accel Status Pill
+        let accel_live = self.status.mihomo_tun_up || self.status.netch_pid.is_some();
+        let (live_dot, live_txt, live_bg, live_bd) = if !self.status.accel_available {
+            (
+                theme::CYAN,
+                "免提权轻量模式".to_string(),
+                theme::CYAN_BG,
+                Color::from_rgba(0.220, 0.741, 0.973, 0.35),
+            )
+        } else if accel_live {
+            let reg = self
+                .status
+                .active_region
+                .as_deref()
+                .map(region_short_name)
+                .unwrap_or("已连接");
+            (
+                theme::GREEN,
+                format!("加速中 · {}", reg),
+                theme::GREEN_BG,
+                Color::from_rgba(0.133, 0.773, 0.369, 0.45),
+            )
+        } else {
+            (
+                theme::TEXT_MUTED,
+                "加速待机中".to_string(),
+                Color::from_rgba(1.0, 1.0, 1.0, 0.03),
+                theme::BORDER_SUBTLE,
+            )
+        };
+
+        let live_pill = container(
+            row![
+                container(space::horizontal())
+                    .width(Length::Fixed(8.0))
+                    .height(Length::Fixed(8.0))
+                    .style(theme::dot_style(live_dot)),
+                text(live_txt).size(12).color(if accel_live {
+                    theme::GREEN_SOFT
+                } else {
+                    theme::TEXT_SECONDARY
+                }),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(theme::badge_style(live_bg, live_bd));
+
+        // Privilege Pill (clickable to elevate when needed)
+        let priv_widget: Element<'_, Message> = if !self.status.accel_available {
+            container(
+                row![
+                    icons::svg_icon(icons::SHIELD, 14.0, theme::GREEN_SOFT),
+                    text("纯用户态 · 无 UAC").size(12).color(theme::GREEN_SOFT),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(theme::badge_style(
+                theme::GREEN_BG,
+                Color::from_rgba(0.133, 0.773, 0.369, 0.40),
+            ))
+            .into()
+        } else if self.status.admin {
+            container(
+                row![
+                    icons::svg_icon(icons::SHIELD, 14.0, theme::GREEN_SOFT),
+                    text("管理员权限已就绪").size(12).color(theme::GREEN_SOFT),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(theme::badge_style(
+                theme::GREEN_BG,
+                Color::from_rgba(0.133, 0.773, 0.369, 0.40),
+            ))
+            .into()
+        } else {
+            button(
+                row![
+                    icons::svg_icon(icons::ALERT, 14.0, theme::AMBER_HI),
+                    text("未提权 · 点此重启").size(12).color(theme::AMBER_HI),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(theme::amber_outline_button_style)
+            .on_press(Message::ElevateClicked)
+            .into()
+        };
+
+        let open_logs_btn = button(
+            row![
+                icons::svg_icon(icons::FOLDER, 14.0, theme::TEXT_SECONDARY),
+                text("打开游戏日志目录").size(12),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(theme::subtle_chip_button_style)
+        .on_press(Message::OpenLogsFolder);
+
+        container(
+            column![
+                brand,
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(|_| container::Style {
+                        background: Some(theme::BORDER_DIVIDER.into()),
+                        ..Default::default()
+                    }),
+                nav_list,
+                space::vertical(),
+                column![live_pill, priv_widget, open_logs_btn].spacing(8),
+            ]
+            .spacing(16)
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(214.0))
+        .height(Length::Fill)
+        .padding(16)
+        .style(theme::sidebar_style)
+        .into()
+    }
+
+    fn view_dashboard(&self) -> Element<'_, Message> {
+        // 1. 4 Telemetry Status Cards
+        let mut issues = Vec::new();
+        if self.status.bnet_running {
+            issues.push("战网".to_string());
+        }
+        if self.status.accel_available && self.status.clash_tun_up {
+            issues.push("Clash TUN".to_string());
+        }
+        if let Some(pid) = self.status.ow_pid {
+            issues.push(format!("OW({})", pid));
+        }
+        if self.status.accel_available && !self.status.node_exists {
+            issues.push("缺Node".to_string());
+        }
+        let conflict_lbl = if issues.is_empty() {
+            "无冲突".to_string()
+        } else {
+            issues.join(" / ")
+        };
+        let conflict_col = if issues.is_empty() {
+            theme::GREEN_SOFT
+        } else {
+            theme::AMBER_HI
+        };
+
+        let metric_card = |label: &str, value: String, col: Color| {
+            container(
+                column![
+                    row![
+                        container(space::horizontal())
+                            .width(Length::Fixed(7.0))
+                            .height(Length::Fixed(7.0))
+                            .style(theme::dot_style(col)),
+                        text(label.to_string()).size(11).color(theme::TEXT_MUTED),
+                    ]
+                    .spacing(6)
+                    .align_y(Vertical::Center),
+                    text(value)
+                        .size(14)
+                        .color(col)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding([11, 13])
+            .style(theme::card_style)
+        };
+
+        let cards_row = if !self.status.accel_available {
+            let has_l = self.launchers.iter().any(|l| l.path.exists());
+            let (g_txt, g_col) = match self.status.game_path.as_deref() {
+                Some(gp) if gp.to_ascii_lowercase().ends_with("overwatch launcher.exe") => {
+                    ("选错 Launcher".into(), theme::AMBER_HI)
+                }
+                Some(gp) if Path::new(gp).exists() => ("已配置".into(), theme::GREEN_SOFT),
+                _ => ("待在启动器设置".into(), theme::AMBER_HI),
+            };
+            let args_ok = self
+                .status
+                .launch_args
+                .as_deref()
+                .is_some_and(|a| a.contains("--tank_Region=") && !a.contains("- -tank_Region"));
+            row![
+                metric_card(
+                    "OpenWatch 启动器",
+                    if has_l { "已就绪".into() } else { "未找到".into() },
+                    if has_l { theme::GREEN_SOFT } else { theme::RED }
+                ),
+                metric_card("OW1 1.74 本体", g_txt, g_col),
+                metric_card(
+                    "防黑屏参数",
+                    if args_ok {
+                        "已配置 US".into()
+                    } else {
+                        "未配置(点修复)".into()
+                    },
+                    if args_ok {
+                        theme::GREEN_SOFT
+                    } else {
+                        theme::AMBER_HI
+                    }
+                ),
+                metric_card("环境与冲突", conflict_lbl, conflict_col),
+            ]
+            .spacing(10)
+        } else {
+            let (lg_txt, lg_col) = if self.status.leigod_running {
+                if self.status.leigod_log_found {
+                    ("运行中".into(), theme::GREEN_SOFT)
+                } else {
+                    ("运行中(缺路径)".into(), theme::AMBER_HI)
+                }
+            } else if self.status.leigod_log_found {
+                ("未启动(已识别)".into(), theme::TEXT_SECONDARY)
+            } else {
+                ("未找到(点路径设置)".into(), theme::RED)
+            };
+
+            let (uu_txt, uu_col) = if !self.status.uu_running {
+                if self.status.uu_installed {
+                    ("未启动(已识别)".into(), theme::TEXT_SECONDARY)
+                } else {
+                    ("未启动".into(), theme::TEXT_MUTED)
+                }
+            } else if let Some(ref g) = self.status.uu_active_game {
+                (format!("加速: {}", g), theme::AMBER_HI)
+            } else {
+                ("已就绪".into(), theme::GREEN_SOFT)
+            };
+
+            let (fe_title, fe_txt, fe_col) =
+                if self.use_mihomo || (!self.status.netch_exists && self.status.mihomo_exists) {
+                    let v = if self.status.mihomo_tun_up {
+                        if let Some(ref reg) = self.status.active_region {
+                            (format!("加速中 [{}]", region_short_name(reg)), theme::GREEN_SOFT)
+                        } else {
+                            ("加速中 (OWAccel)".into(), theme::GREEN_SOFT)
+                        }
+                    } else if self.status.mihomo_exists {
+                        ("已就绪".into(), theme::TEXT_SECONDARY)
+                    } else {
+                        ("组件缺失".into(), theme::RED)
+                    };
+                    ("内置 TUN (Mihomo)", v.0, v.1)
+                } else {
+                    let v = if let Some(pid) = self.status.netch_pid {
+                        if let Some(ref reg) = self.status.active_region {
+                            (format!("运行中 [{}]", region_short_name(reg)), theme::GREEN_SOFT)
+                        } else {
+                            (format!("运行中 ({})", pid), theme::GREEN_SOFT)
+                        }
+                    } else if self.status.netch_exists {
+                        ("待启动".into(), theme::TEXT_SECONDARY)
+                    } else {
+                        ("未安装(可选)".into(), theme::TEXT_MUTED)
+                    };
+                    ("Netch 前端", v.0, v.1)
+                };
+
+            row![
+                metric_card("雷神加速器", lg_txt, lg_col),
+                metric_card("UU 加速器", uu_txt, uu_col),
+                metric_card(fe_title, fe_txt, fe_col),
+                metric_card("环境与冲突", conflict_lbl, conflict_col),
+            ]
+            .spacing(10)
+        };
+
+        // 2. Live Detected Server Telemetry Strip
+        let srv_text = match (
+            self.status.launcher_server.as_deref(),
+            self.status.detected_region.as_deref(),
+        ) {
+            (Some(s), Some(r)) => format!(
+                "启动器当前目标：{}   →   自动识别区服 [{}]",
+                s,
+                region_short_name(r)
+            ),
+            (Some(s), None) => format!("启动器当前目标：{}（自定义服 · 按下方所选区服加速）", s),
+            _ => "未检测到启动器历史选服，可直接在下方选择目标区服".to_string(),
+        };
+        let telemetry_bar = container(
+            row![
+                icons::svg_icon(icons::GLOBE, 15.0, theme::CYAN),
+                text(srv_text).size(12).color(theme::TEXT_PRIMARY),
+                space::horizontal(),
+                if self.busy {
+                    text("执行中...").size(11).color(theme::AMBER_HI)
+                } else if self.refreshing {
+                    text("刷新中...").size(11).color(theme::TEXT_MUTED)
+                } else {
+                    text("每 4s 自动同步").size(11).color(theme::TEXT_MUTED)
+                },
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(theme::banner_style);
+
+        // 3. 3-Column Mode Selector Cards
+        let mode_card = |m: AccelMode,
+                         svg_data: &'static [u8],
+                         tag: &'static str,
+                         title: &'static str,
+                         desc: &'static str| {
+            let selected = self.mode == m;
+            let accent = if selected {
+                theme::AMBER_HI
+            } else {
+                theme::TEXT_SECONDARY
+            };
+            let header = row![
+                icons::svg_icon(svg_data, 18.0, accent),
+                container(text(tag).size(10).color(if selected {
+                    theme::AMBER_HI
+                } else {
+                    theme::TEXT_SECONDARY
+                }))
+                .padding([2, 7])
+                .style(theme::badge_style(
+                    if selected {
+                        theme::AMBER_BG
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.05)
+                    },
+                    if selected {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.5)
+                    } else {
+                        theme::BORDER_SUBTLE
+                    }
+                )),
+                space::horizontal(),
+                if selected {
+                    Element::from(icons::svg_icon(icons::CHECK, 16.0, theme::AMBER_HI))
+                } else {
+                    Element::from(space::horizontal())
+                }
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center);
+
+            button(
+                column![
+                    header,
+                    text(title)
+                        .size(14)
+                        .color(theme::TEXT_PRIMARY)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    text(desc).size(11).color(theme::TEXT_SECONDARY),
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding([12, 14])
+            .style(theme::mode_card_button_style(selected))
+            .on_press(Message::SelectMode(m))
+        };
+
+        let mode_row = row![
+            mode_card(
+                AccelMode::Leigod,
+                icons::ZAP,
+                "推荐 · TCP+UDP",
+                "雷神加速",
+                "支持国服上海/济南免费 BGP 防丢包与全外服；停止自动暂停计时。"
+            ),
+            mode_card(
+                AccelMode::Uu,
+                icons::SHIELD,
+                "全区服 · 仅 TCP",
+                "UU 加速",
+                "支持国服/海外全区自动切区；绝不强拉游戏，点 Play 自动接管。"
+            ),
+            mode_card(
+                AccelMode::Direct,
+                icons::GLOBE,
+                "国服直连 · 0 代理",
+                "直连启动",
+                "国服上海 (~27ms) / 济南 (~43ms) 直连或排查网络问题时首选。"
+            ),
+        ]
+        .spacing(10);
+
+        // 4. Unified Config Card (Launcher + Region PickLists + 3 Modern Togglers)
+        let launcher_picker = pick_list(
+            self.launchers.as_slice(),
+            self.selected_launcher.as_ref(),
+            Message::SelectLauncher,
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .text_size(12)
+        .style(theme::pick_list_style)
+        .menu_style(theme::pick_list_menu_style);
+
+        let region_picker = pick_list(
+            &REGIONS[..],
+            Some(self.selected_region),
+            Message::SelectRegion,
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .text_size(12)
+        .style(theme::pick_list_style)
+        .menu_style(theme::pick_list_menu_style);
+
+        let oopz_lbl = match self.status.oopz_proxy_port {
+            Some(p) => format!("加速 OOPZ (代理 {})", p),
+            None => "加速 OOPZ (未检测到代理)".to_string(),
+        };
+
+        let config_card = container(
+            column![
+                row![
+                    column![
+                        text("OpenWatch 启动器").size(11).color(theme::TEXT_MUTED),
+                        row![
+                            launcher_picker,
+                            button(text("浏览").size(12))
+                                .padding([7, 12])
+                                .style(theme::secondary_button_style)
+                                .on_press(Message::BrowseLauncher),
+                        ]
+                        .spacing(6)
+                        .align_y(Vertical::Center),
+                    ]
+                    .spacing(5)
+                    .width(Length::FillPortion(6)),
+                    column![
+                        text("目标加速区服").size(11).color(theme::TEXT_MUTED),
+                        region_picker,
+                    ]
+                    .spacing(5)
+                    .width(Length::FillPortion(5)),
+                ]
+                .spacing(12),
+                row![
+                    toggler(self.use_mihomo)
+                        .label("免 Netch · 内置 Mihomo TUN")
+                        .text_size(12)
+                        .size(18)
+                        .spacing(8)
+                        .style(theme::toggler_style(theme::AMBER))
+                        .on_toggle(Message::ToggleMihomo),
+                    space::horizontal(),
+                    toggler(self.auto_follow_server)
+                        .label("自动跟随启动器换服")
+                        .text_size(12)
+                        .size(18)
+                        .spacing(8)
+                        .style(theme::toggler_style(theme::GREEN))
+                        .on_toggle(Message::ToggleAutoFollow),
+                    space::horizontal(),
+                    toggler(self.with_oopz)
+                        .label(oopz_lbl)
+                        .text_size(12)
+                        .size(18)
+                        .spacing(8)
+                        .style(theme::toggler_style(theme::CYAN))
+                        .on_toggle(Message::ToggleOopz),
+                ]
+                .align_y(Vertical::Center),
+            ]
+            .spacing(12),
+        )
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(theme::card_style);
+
+        // 5. Hero Action Bar
+        let start_lbl = if self.status.accel_available {
+            "加速并打开启动器"
+        } else {
+            "一键打开 OpenWatch 启动器"
+        };
+        let aux_lbl = if self.status.accel_available {
+            "仅开启加速"
+        } else {
+            "一键补全防黑屏"
+        };
+        let stop_lbl = if self.status.accel_available {
+            "停止并暂停计时"
+        } else {
+            "查看新手指南"
+        };
+
+        let mut btn_hero = button(
+            container(
+                row![
+                    icons::svg_icon(icons::PLAY, 15.0, if self.busy { theme::TEXT_MUTED } else { theme::BG_CANVAS }),
+                    text(start_lbl).size(14).font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+        )
+        .width(Length::FillPortion(4))
+        .padding([11, 14])
+        .style(theme::hero_button_style);
+        if !self.busy {
+            btn_hero = btn_hero.on_press(Message::StartClicked { open_launcher: true });
+        }
+
+        let mut btn_aux = button(
+            container(
+                row![
+                    icons::svg_icon(
+                        if self.status.accel_available { icons::ZAP } else { icons::WRENCH },
+                        15.0,
+                        if self.busy { theme::TEXT_MUTED } else { theme::AMBER_HI }
+                    ),
+                    text(aux_lbl).size(13).font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..FONT_UI
+                    }),
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+        )
+        .width(Length::FillPortion(3))
+        .padding([11, 12])
+        .style(theme::amber_outline_button_style);
+        if !self.busy {
+            btn_aux = btn_aux.on_press(Message::StartClicked {
+                open_launcher: false,
+            });
+        }
+
+        let mut btn_stop = button(
+            container(
+                row![
+                    icons::svg_icon(
+                        if self.status.accel_available { icons::STOP } else { icons::COMPASS },
+                        14.0,
+                        if self.busy {
+                            theme::TEXT_MUTED
+                        } else if self.status.accel_available {
+                            theme::RED_SOFT
+                        } else {
+                            theme::GREEN_SOFT
+                        }
+                    ),
+                    text(stop_lbl).size(13).font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..FONT_UI
+                    }),
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+        )
+        .width(Length::FillPortion(3))
+        .padding([11, 12])
+        .style(if self.status.accel_available {
+            theme::danger_button_style
+        } else {
+            theme::green_button_style
+        });
+        if !self.busy {
+            btn_stop = btn_stop.on_press(Message::StopClicked);
+        }
+
+        let mut btn_doc = button(
+            row![
+                icons::svg_icon(icons::ACTIVITY, 14.0, theme::TEXT_PRIMARY),
+                text("自检").size(12),
+            ]
+            .spacing(5)
+            .align_y(Vertical::Center),
+        )
+        .padding([11, 12])
+        .style(theme::secondary_button_style);
+        if !self.busy {
+            btn_doc = btn_doc.on_press(Message::DoctorClicked);
+        }
+
+        let mut btn_ref = button(icons::svg_icon(icons::REFRESH, 15.0, theme::TEXT_PRIMARY))
+            .padding([11, 11])
+            .style(theme::secondary_button_style);
+        if !self.busy {
+            btn_ref = btn_ref.on_press(Message::RefreshClicked);
+        }
+
+        let action_row = row![btn_hero, btn_aux, btn_stop, btn_doc, btn_ref]
+            .spacing(8)
+            .align_y(Vertical::Center);
+
+        // 6. Compact Live Console
+        let log_lines: Element<'_, Message> = {
+            let mut c = column![].spacing(3);
+            let start = self.logs.len().saturating_sub(60);
+            for line in &self.logs[start..] {
+                let col = log_line_color(line);
+                c = c.push(text(line).size(11.5).font(FONT_MONO).color(col));
+            }
+            scrollable(c.padding(Padding::from([4, 6])))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+
+        let mini_console = container(
+            column![
+                row![
+                    icons::svg_icon(icons::TERMINAL, 13.0, theme::TEXT_MUTED),
+                    text("实时运行日志").size(12).color(theme::TEXT_SECONDARY),
+                    space::horizontal(),
+                    button(text("展开全屏").size(11))
+                        .padding([3, 8])
+                        .style(theme::subtle_chip_button_style)
+                        .on_press(Message::SwitchTab(NavTab::Logs)),
+                    button(text("复制").size(11))
+                        .padding([3, 8])
+                        .style(theme::subtle_chip_button_style)
+                        .on_press(Message::CopyLogs),
+                    button(text("清空").size(11))
+                        .padding([3, 8])
+                        .style(theme::subtle_chip_button_style)
+                        .on_press(Message::ClearLogs),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+                log_lines,
+            ]
+            .spacing(6)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([10, 12])
+        .style(theme::terminal_style);
+
+        let mut root_col = column![cards_row, telemetry_bar, mode_row, config_card, action_row]
+            .spacing(10)
+            .height(Length::Fill);
+        if let Some((ref t_msg, ok)) = self.toast {
+            root_col = root_col.push(
+                container(
+                    text(t_msg)
+                        .size(12)
+                        .color(if ok { theme::GREEN_SOFT } else { theme::AMBER_HI }),
+                )
+                .width(Length::Fill)
+                .padding([6, 12])
+                .style(theme::badge_style(
+                    if ok { theme::GREEN_BG } else { theme::AMBER_BG },
+                    if ok {
+                        Color::from_rgba(0.133, 0.773, 0.369, 0.45)
+                    } else {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                    },
+                )),
+            );
+        }
+        root_col.push(mini_console).into()
+    }
+
+    fn view_guide(&self) -> Element<'_, Message> {
+        let header = row![
+            column![
+                text("新手 3 分钟开玩指南 & 社区服目录")
+                    .size(18)
+                    .font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                text("实时检测本机环境状态，一键补全防黑屏参数并复制各区服地址与邀请码")
+                    .size(12)
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(3),
+            space::horizontal(),
+            button(
+                row![
+                    icons::svg_icon(icons::WRENCH, 13.0, theme::BG_CANVAS),
+                    text("一键补全防黑屏").size(12).font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .padding([8, 12])
+            .style(theme::hero_button_style)
+            .on_press(Message::FixTankRegion),
+            button(text("打开完整文档").size(12))
+                .padding([8, 12])
+                .style(theme::secondary_button_style)
+                .on_press(Message::OpenGuideDoc),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+        // Live Readiness Checklist
+        let has_launcher = self.launchers.iter().any(|l| l.path.exists());
+        let (game_ok, game_msg) = match self.status.game_path.as_deref() {
+            Some(gp) if gp.to_ascii_lowercase().ends_with("overwatch launcher.exe") => (
+                false,
+                "路径选错了 Overwatch Launcher.exe，请改选 Overwatch\\_retail_\\Overwatch.exe",
+            ),
+            Some(gp) if Path::new(gp).exists() => (true, "OW1 1.74 游戏本体路径已正确配置"),
+            Some(_) => (false, "已记录的游戏路径不存在，请在启动器 Settings 重新选择"),
+            None => (false, "尚未配置游戏路径（打开启动器 Settings 选中 _retail_\\Overwatch.exe）"),
+        };
+        let args_ok = self
+            .status
+            .launch_args
+            .as_deref()
+            .is_some_and(|a| a.contains("--tank_Region=") && !a.contains("- -tank_Region"));
+        let bnet_ok = !self.status.bnet_running;
+        let accel_ok = self.status.leigod_running || self.status.uu_running;
+
+        let checks: [(bool, bool, &str); 5] = [
+            (
+                has_launcher,
+                false,
+                if has_launcher {
+                    "OpenWatch 启动器已就绪（支持自动更新）"
+                } else {
+                    "未检测到 OpenWatchLauncher.exe，请完整解压工具包或浏览选择"
+                },
+            ),
+            (game_ok, false, game_msg),
+            (
+                args_ok,
+                false,
+                if args_ok {
+                    "防黑屏启动参数 --tank_Region=US 已配置"
+                } else {
+                    "缺少防黑屏参数 --tank_Region=US（点右上角「一键补全防黑屏」）"
+                },
+            ),
+            (
+                bnet_ok,
+                false,
+                if bnet_ok {
+                    "暴雪战网已彻底退出（无冲突）"
+                } else {
+                    "检测到暴雪战网仍在运行，请彻底退出右下角托盘图标"
+                },
+            ),
+            (
+                accel_ok,
+                !accel_ok,
+                if self.status.leigod_running {
+                    "雷神加速器已运行（支持 TCP+UDP；玩完记得点停止防扣时长）"
+                } else if self.status.uu_running {
+                    "UU 加速器已运行（全区服仅 TCP；从启动器点 Play 后自动接管）"
+                } else {
+                    "雷神/UU 未启动（玩国服上海/济南可直接直连，外服建议开加速）"
+                },
+            ),
+        ];
+
+        let mut chk_col = column![text("一、开玩前实时体检")
+            .size(13)
+            .color(theme::AMBER_HI)
+            .font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..FONT_UI
+            })]
+        .spacing(7);
+        for (ok, neutral, label) in checks {
+            let (col, ic) = if ok {
+                (theme::GREEN_SOFT, icons::CHECK)
+            } else if neutral {
+                (theme::TEXT_SECONDARY, icons::GLOBE)
+            } else {
+                (theme::AMBER_HI, icons::ALERT)
+            };
+            chk_col = chk_col.push(
+                row![icons::svg_icon(ic, 14.0, col), text(label).size(12).color(col)]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+            );
+        }
+        let chk_card = container(chk_col)
+            .width(Length::Fill)
+            .padding([12, 14])
+            .style(theme::card_style);
+
+        // Server List
+        let mut srv_col = column![text("二、社区服地址与邀请码（各服账号不互通，开黑请选同一服）")
+            .size(13)
+            .color(theme::TEXT_PRIMARY)
+            .font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..FONT_UI
+            })]
+        .spacing(8);
+
+        for s in &GUIDE_SERVERS {
+            let is_cn = s.region_key == "sh" || s.region_key == "cn";
+            let tag_badge = container(text(s.tag).size(10).color(if is_cn {
+                theme::AMBER_HI
+            } else {
+                theme::CYAN
+            }))
+            .padding([2, 7])
+            .style(theme::badge_style(
+                if is_cn {
+                    theme::AMBER_BG
+                } else {
+                    theme::CYAN_BG
+                },
+                if is_cn {
+                    Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                } else {
+                    Color::from_rgba(0.220, 0.741, 0.973, 0.40)
+                },
+            ));
+
+            let mut btns = row![button(
+                row![
+                    icons::svg_icon(icons::COPY, 12.0, theme::TEXT_PRIMARY),
+                    text("复制地址").size(11),
+                ]
+                .spacing(5)
+                .align_y(Vertical::Center),
+            )
+            .padding([6, 10])
+            .style(theme::secondary_button_style)
+            .on_press(Message::CopyText {
+                label: format!("{} 地址", s.name),
+                value: s.addr.to_string(),
+            })]
+            .spacing(6);
+
+            if !s.code.is_empty() {
+                btns = btns.push(
+                    button(text("复制邀请码").size(11))
+                        .padding([6, 10])
+                        .style(theme::amber_outline_button_style)
+                        .on_press(Message::CopyText {
+                            label: format!("{} 邀请码", s.name),
+                            value: s.code.to_string(),
+                        }),
+                );
+            }
+
+            let meta_str = if s.code.is_empty() {
+                format!("{}   ·   在启动器点 Add 手动添加", s.addr)
+            } else {
+                format!("{}   ·   邀请码: {}", s.addr, s.code)
+            };
+
+            let row_card = container(
+                row![
+                    column![
+                        row![
+                            tag_badge,
+                            text(s.name).size(13).font(Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..FONT_UI
+                            }),
+                            text(s.note).size(11).color(theme::TEXT_MUTED),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                        text(meta_str)
+                            .size(11.5)
+                            .font(FONT_MONO)
+                            .color(theme::TEXT_SECONDARY),
+                    ]
+                    .spacing(4),
+                    space::horizontal(),
+                    btns,
+                ]
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([9, 12])
+            .style(theme::card_style);
+
+            srv_col = srv_col.push(row_card);
+        }
+
+        // 2x2 Quick Tips Grid
+        let tip_box = |title: &'static str, body: &'static str| {
+            container(
+                column![
+                    text(title)
+                        .size(12.5)
+                        .color(theme::AMBER_HI)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    text(body).size(11.5).color(theme::TEXT_SECONDARY),
+                ]
+                .spacing(4),
+            )
+            .width(Length::Fill)
+            .padding([10, 12])
+            .style(theme::card_style)
+        };
+
+        let tips_grid = column![
+            row![
+                tip_box(
+                    "1. 账号密码隔离",
+                    "社区服非暴雪官方服，注册时务必使用全新独立密码，绝对不要填写战网密码。"
+                ),
+                tip_box(
+                    "2. 自动跟随换服",
+                    "保持「自动跟随启动器换服」开启，在 OpenWatch 切换上海/济南/外服时自动同步加速节点。"
+                ),
+            ]
+            .spacing(10),
+            row![
+                tip_box(
+                    "3. 单人靶场秒退",
+                    "单人训练靶场秒退是社区服已知限制，去「自定义游戏」里找训练靶场房间即可练枪。"
+                ),
+                tip_box(
+                    "4. 玩完记得暂停",
+                    "退出游戏后切回「加速与启动」点「停止并暂停计时」，避免雷神后台持续扣除时长。"
+                ),
+            ]
+            .spacing(10),
+        ]
+        .spacing(10);
+
+        let mut content = column![header].spacing(12);
+        if let Some((ref t_msg, ok)) = self.toast {
+            content = content.push(
+                container(
+                    text(t_msg)
+                        .size(12)
+                        .color(if ok { theme::GREEN_SOFT } else { theme::AMBER_HI }),
+                )
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(theme::badge_style(
+                    if ok { theme::GREEN_BG } else { theme::AMBER_BG },
+                    if ok {
+                        Color::from_rgba(0.133, 0.773, 0.369, 0.45)
+                    } else {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                    },
+                )),
+            );
+        }
+        content = content.push(chk_card).push(srv_col).push(tips_grid);
+
+        scrollable(content.padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 0.0,
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn view_settings(&self) -> Element<'_, Message> {
+        let header = row![
+            column![
+                text("路径与环境设置")
+                    .size(18)
+                    .font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                text("留空的项自动检测；保存写入 openwatch_launcher_config.json（绝不打包进分享压缩包）")
+                    .size(12)
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(3),
+            space::horizontal(),
+            button(text("恢复自动检测").size(12))
+                .padding([8, 12])
+                .style(theme::secondary_button_style)
+                .on_press(Message::SettingsResetAuto),
+            button(text("保存并刷新").size(12).font(Font {
+                weight: iced::font::Weight::Bold,
+                ..FONT_UI
+            }))
+            .padding([8, 16])
+            .style(theme::hero_button_style)
+            .on_press(Message::SettingsSave),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+        let rows_meta: [(&str, &str, &str, bool); 7] = [
+            ("OpenWatch 启动器", "留空自动扫描同目录；手动指定 OpenWatchLauncher.exe", &self.draft_cfg.launcher_path, true),
+            ("OW1 1.74 游戏本体", "留空读取启动器配置；选择 Overwatch\\_retail_\\Overwatch.exe", &self.draft_cfg.game_path, true),
+            ("雷神加速器路径", "选择 leigod.exe、安装目录或 resources\\llogs 文件夹", &self.draft_cfg.leigod_path, true),
+            ("UU 加速器路径", "选择 uu.exe 或 UU 安装目录（可留空自动识别）", &self.draft_cfg.uu_path, true),
+            ("Node.js 路径", "留空优先使用内置绿色 Node.js 或系统 PATH", &self.draft_cfg.node_path, true),
+            ("Netch 前端路径（可选）", "默认使用内置 Mihomo TUN，仅需 Netch 模式时配置", &self.draft_cfg.netch_path, true),
+            ("OOPZ 本机代理端口", "例如 7897；留空或 0 表示自动探测 Clash / 代理端口", &self.draft_cfg.oopz_proxy_port, false),
+        ];
+
+        let mut form = column![].spacing(10);
+        for (i, (label, hint, val, has_picker)) in rows_meta.iter().enumerate() {
+            let inp = text_input(*hint, *val)
+                .on_input(move |s| Message::SettingsFieldChanged(i, s))
+                .padding([8, 10])
+                .size(12)
+                .style(theme::text_input_style);
+
+            let mut line = row![inp].spacing(6).align_y(Vertical::Center);
+            if *has_picker {
+                line = line
+                    .push(
+                        button(text("选文件").size(12))
+                            .padding([8, 11])
+                            .style(theme::secondary_button_style)
+                            .on_press(Message::SettingsPickFile(i)),
+                    )
+                    .push(
+                        button(text("选目录").size(12))
+                            .padding([8, 11])
+                            .style(theme::secondary_button_style)
+                            .on_press(Message::SettingsPickFolder(i)),
+                    );
+            }
+
+            form = form.push(
+                container(
+                    column![
+                        row![
+                            text(*label).size(13).font(Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..FONT_UI
+                            }),
+                            space::horizontal(),
+                            text(*hint).size(11).color(theme::TEXT_MUTED),
+                        ]
+                        .align_y(Vertical::Center),
+                        line,
+                    ]
+                    .spacing(6),
+                )
+                .width(Length::Fill)
+                .padding([10, 12])
+                .style(theme::card_style),
+            );
+        }
+
+        let mut content = column![header].spacing(12);
+        if let Some((ref t_msg, ok)) = self.toast {
+            content = content.push(
+                container(
+                    text(t_msg)
+                        .size(12)
+                        .color(if ok { theme::GREEN_SOFT } else { theme::AMBER_HI }),
+                )
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(theme::badge_style(
+                    if ok { theme::GREEN_BG } else { theme::AMBER_BG },
+                    if ok {
+                        Color::from_rgba(0.133, 0.773, 0.369, 0.45)
+                    } else {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                    },
+                )),
+            );
+        }
+        content = content.push(form);
+
+        scrollable(content.padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 0.0,
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn view_logs(&self) -> Element<'_, Message> {
+        let mut btn_doc = button(
+            row![
+                icons::svg_icon(icons::ACTIVITY, 13.0, theme::TEXT_PRIMARY),
+                text("立即自检").size(12),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .padding([7, 12])
+        .style(theme::secondary_button_style);
+        if !self.busy {
+            btn_doc = btn_doc.on_press(Message::DoctorClicked);
+        }
+
+        let header = row![
+            column![
+                text("运行日志终端")
+                    .size(18)
+                    .font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                text(format!("共 {} 条记录 · 加速/测速与自动换服事件均在此实时输出", self.logs.len()))
+                    .size(12)
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(3),
+            space::horizontal(),
+            btn_doc,
+            button(text("打开游戏日志").size(12))
+                .padding([7, 12])
+                .style(theme::secondary_button_style)
+                .on_press(Message::OpenLogsFolder),
+            button(text("复制全部").size(12))
+                .padding([7, 12])
+                .style(theme::amber_outline_button_style)
+                .on_press(Message::CopyLogs),
+            button(text("清空").size(12))
+                .padding([7, 12])
+                .style(theme::danger_button_style)
+                .on_press(Message::ClearLogs),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+        let mut list = column![].spacing(4);
+        for line in &self.logs {
+            list = list.push(
+                text(line)
+                    .size(12)
+                    .font(FONT_MONO)
+                    .color(log_line_color(line)),
+            );
+        }
+
+        let term = container(
+            scrollable(list.padding(10))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::terminal_style);
+
+        column![header, term]
+            .spacing(12)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_modal<'a>(&'a self, modal: &'a ModalKind) -> Element<'a, Message> {
+        let (title, body, is_confirm) = match modal {
+            ModalKind::Info { title, body } => (title.as_str(), body.as_str(), false),
+            ModalKind::Confirm { title, body, .. } => (title.as_str(), body.as_str(), true),
+        };
+
+        let actions = if is_confirm {
+            row![
+                space::horizontal(),
+                button(text("取消").size(13))
+                    .padding([8, 16])
+                    .style(theme::secondary_button_style)
+                    .on_press(Message::ModalDismiss),
+                button(text("确认继续").size(13).font(Font {
+                    weight: iced::font::Weight::Bold,
+                    ..FONT_UI
+                }))
+                .padding([8, 18])
+                .style(theme::hero_button_style)
+                .on_press(Message::ModalConfirm),
+            ]
+            .spacing(10)
+        } else {
+            row![
+                space::horizontal(),
+                button(text("我知道了").size(13).font(Font {
+                    weight: iced::font::Weight::Bold,
+                    ..FONT_UI
+                }))
+                .padding([8, 20])
+                .style(theme::hero_button_style)
+                .on_press(Message::ModalDismiss),
+            ]
+        };
+
+        let dialog = container(
+            column![
+                row![
+                    icons::svg_icon(icons::ALERT, 18.0, theme::AMBER_HI),
+                    text(title).size(16).font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                ]
+                .spacing(9)
+                .align_y(Vertical::Center),
+                text(body).size(13).color(theme::TEXT_SECONDARY),
+                actions,
+            ]
+            .spacing(16),
+        )
+        .width(Length::Fixed(440.0))
+        .padding(20)
+        .style(theme::modal_card_style);
+
+        container(dialog)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .style(theme::modal_backdrop_style)
+            .into()
+    }
+}
+
+fn log_line_color(line: &str) -> Color {
+    if line.contains("[ERR]") || line.contains("[错误]") || line.contains("未成功") || line.contains("×") {
+        theme::RED_SOFT
+    } else if line.contains("[  OK  ]") || line.contains("✓") || line.contains("退出码 0") {
+        theme::GREEN_SOFT
+    } else if line.contains("[ WARN ]") || line.contains("[注意]") || line.contains("⚠") || line.contains("[提示]") {
+        theme::AMBER_HI
+    } else if line.contains("[自动识别]") || line.contains("[自动换服]") || line.contains("[直连测速]") {
+        theme::CYAN
+    } else if line.contains("===") {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_SECONDARY
+    }
+}
+
+fn run_headless_self_check(out_path: Option<&String>) {
+    let root = workspace_root();
+    let cfg = UserConfig::load(&root);
+    let uu_cli = root.join(r"accelerator_adapt\bin\uu-cli.exe");
+    let snap = collect_status(&root, &uu_cli, &cfg);
+    let launchers = discover_launchers(&root, &cfg);
+    let mode = if snap.accel_available {
+        "full"
+    } else {
+        "standalone"
+    };
+    let report = format!(
+        "SELF_CHECK_OK\nui_framework=iced-0.14\nicon_embedded=true\nmode={}\nroot={}\naccel_script_exists={}\nmihomo_exists={}\nnode_exists={}\nleigod_log_found={}\nuu_installed={}\nuu_cli_exists={}\nnetch_exists={}\noopz_proxy_port={:?}\nwith_oopz_default=false\nauto_follow_default=true\nlaunchers_found={}\nlauncher_server={:?}\ndetected_region={:?}\nactive_provider={:?}\nactive_region={:?}\ngame_path={:?}\nlaunch_args={:?}\nadmin={}\nleigod_running={}\nuu_running={}\nuu_active_game={:?}\nnetch_pid={:?}\nmihomo_tun_up={}\nbnet_running={}\nclash_tun_up={}\now_pid={:?}\n",
+        mode,
+        root.display(),
+        snap.accel_available,
+        snap.mihomo_exists,
+        snap.node_exists,
+        snap.leigod_log_found,
+        snap.uu_installed,
+        uu_cli.exists(),
+        snap.netch_exists,
+        snap.oopz_proxy_port,
+        launchers.len(),
+        snap.launcher_server,
+        snap.detected_region,
+        snap.active_provider,
+        snap.active_region,
+        snap.game_path,
+        snap.launch_args,
+        snap.admin,
+        snap.leigod_running,
+        snap.uu_running,
+        snap.uu_active_game,
+        snap.netch_pid,
+        snap.mihomo_tun_up,
+        snap.bnet_running,
+        snap.clash_tun_up,
+        snap.ow_pid
+    );
+    if let Some(p) = out_path {
+        let _ = std::fs::write(p, report);
+    }
+}
+
+fn main() -> iced::Result {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--self-check") {
+        run_headless_self_check(args.get(pos + 1));
+        std::process::exit(0);
+    }
+
+    let root = workspace_root();
+    let accel_script = root.join(r"accelerator_adapt\scripts\OpenWatchAccel.ps1");
+    let no_elevate = args.iter().any(|a| a == "--no-elevate");
+    if accel_script.exists() && !is_elevated() && !no_elevate && relaunch_as_admin("--no-elevate") {
+        return Ok(());
+    }
+
+    let win_icon = window::icon::from_file_data(icons::APP_ICON_PNG, None).ok();
+
+    iced::application(App::boot, App::update, App::view)
+        .title(App::title)
+        .theme(App::theme)
+        .subscription(App::subscription)
+        .default_font(FONT_UI)
+        .window(window::Settings {
+            size: Size::new(1020.0, 690.0),
+            min_size: Some(Size::new(900.0, 610.0)),
+            position: window::Position::Centered,
+            icon: win_icon,
+            ..Default::default()
+        })
+        .run()
+}

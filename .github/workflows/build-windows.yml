@@ -1,0 +1,66 @@
+name: build-windows
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust toolchain (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ow_launcher_ui
+
+      - name: Syntax check bridge scripts
+        run: |
+          $failed = $false
+          Get-ChildItem accelerator_adapt/tools -Filter *.mjs | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path 'accelerator_adapt/scripts/OpenWatchAccel.ps1').Path,
+            [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host "ERR: $($_.Message)" }
+            $failed = $true
+          }
+          if ($failed) { exit 1 }
+
+      - name: Build launcher (release)
+        run: cargo build --release --locked --manifest-path ow_launcher_ui/Cargo.toml
+
+      - name: Smoke test --self-check
+        run: |
+          $exe = (Resolve-Path 'ow_launcher_ui/target/release/openwatch_oneclick.exe').Path
+          $p = Start-Process -FilePath $exe -ArgumentList @('--self-check', 'self-check.txt') -Wait -PassThru
+          if (-not (Test-Path 'self-check.txt')) { Write-Host 'self-check report missing'; exit 1 }
+          Get-Content 'self-check.txt' | Write-Host
+          if ($p.ExitCode -ne 0) { exit 1 }
+          if (-not (Select-String -Path 'self-check.txt' -Pattern 'SELF_CHECK_OK' -Quiet)) { exit 1 }
+
+      - name: Upload launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwatch-oneclick-windows-x64
+          path: ow_launcher_ui/target/release/openwatch_oneclick.exe
+          if-no-files-found: error
