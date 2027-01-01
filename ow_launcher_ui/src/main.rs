@@ -254,6 +254,19 @@ impl App {
             Some("logs") => NavTab::Logs,
             _ => NavTab::Dashboard,
         };
+        let start_mode = args
+            .windows(2)
+            .find(|w| w[0] == "--mode")
+            .map(|w| w[1].to_ascii_lowercase());
+        let initial_mode = if has_accel {
+            match start_mode.as_deref() {
+                Some("uu") => AccelMode::Uu,
+                Some("direct") => AccelMode::Direct,
+                _ => AccelMode::Leigod,
+            }
+        } else {
+            AccelMode::Direct
+        };
         let show_disclaimer = force_disclaimer || !cfg.disclaimer_accepted;
         let auto_stop_on_exit = cfg.auto_stop_on_exit;
         let (diag_items, telemetry) = analyze_diagnostics(&initial_status, &logs, "");
@@ -270,11 +283,7 @@ impl App {
             launchers,
             selected_launcher,
             selected_region,
-            mode: if has_accel {
-                AccelMode::Leigod
-            } else {
-                AccelMode::Direct
-            },
+            mode: initial_mode,
             auto_follow_server: true,
             auto_stop_on_exit,
             with_oopz: false,
@@ -1684,33 +1693,40 @@ impl App {
                          svg_data: &'static [u8],
                          tag: &'static str,
                          title: &'static str,
-                         desc: &'static str| {
+                         desc: &'static str,
+                         warn_tag: bool| {
             let selected = self.mode == m;
-            let accent = if selected {
+            let accent = if warn_tag {
+                theme::RED_SOFT
+            } else if selected {
                 theme::AMBER_HI
             } else {
                 theme::TEXT_SECONDARY
             };
+            let (tag_fg, tag_bg, tag_bd) = if warn_tag {
+                (
+                    theme::RED_SOFT,
+                    theme::RED_BG,
+                    Color::from_rgba(0.957, 0.247, 0.369, 0.48),
+                )
+            } else if selected {
+                (
+                    theme::AMBER_HI,
+                    theme::AMBER_BG,
+                    Color::from_rgba(0.976, 0.620, 0.102, 0.5),
+                )
+            } else {
+                (
+                    theme::TEXT_SECONDARY,
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.05),
+                    theme::BORDER_SUBTLE,
+                )
+            };
             let header = row![
                 icons::svg_icon(svg_data, 18.0, accent),
-                container(text(tag).size(10).color(if selected {
-                    theme::AMBER_HI
-                } else {
-                    theme::TEXT_SECONDARY
-                }))
-                .padding([2, 7])
-                .style(theme::badge_style(
-                    if selected {
-                        theme::AMBER_BG
-                    } else {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.05)
-                    },
-                    if selected {
-                        Color::from_rgba(0.976, 0.620, 0.102, 0.5)
-                    } else {
-                        theme::BORDER_SUBTLE
-                    }
-                )),
+                container(text(tag).size(10).color(tag_fg))
+                    .padding([2, 7])
+                    .style(theme::badge_style(tag_bg, tag_bd)),
                 space::horizontal(),
                 if selected {
                     Element::from(icons::svg_icon(icons::CHECK, 16.0, theme::AMBER_HI))
@@ -1745,23 +1761,26 @@ impl App {
             mode_card(
                 AccelMode::Leigod,
                 icons::ZAP,
-                "推荐 · TCP+UDP",
+                "首选推荐 · TCP+UDP",
                 "雷神加速",
-                "支持国服上海/济南免费 BGP 防丢包与全外服；停止自动暂停计时。"
+                "唯一完整加速大厅 TCP + 对局 UDP 13730（防丢包核心）；含国服免费 BGP 与全外服，停后自动暂停计时。",
+                false
             ),
             mode_card(
                 AccelMode::Uu,
-                icons::SHIELD,
-                "全区服 · 仅 TCP",
-                "UU 加速",
-                "支持国服/海外全区自动切区；绝不强拉游戏，点 Play 自动接管。"
+                icons::ALERT,
+                "仅 TCP · 对局易丢包",
+                "UU 加速（受限备选）",
+                "受 UU 闭源驱动白名单限制，无法代理对局 UDP 13730（实际裸连公网易丢包），强烈建议优先用雷神。",
+                true
             ),
             mode_card(
                 AccelMode::Direct,
                 icons::GLOBE,
                 "国服直连 · 0 代理",
                 "直连启动",
-                "国服上海 (~27ms) / 济南 (~43ms) 直连或排查网络问题时首选。"
+                "国服上海 (~27ms) / 济南 (~43ms) 直连或排查网络问题时首选。",
+                false
             ),
         ]
         .spacing(10);
@@ -2141,7 +2160,52 @@ impl App {
             }
         }
 
-        root_col = root_col.push(mode_row).push(config_card).push(action_row);
+        root_col = root_col.push(mode_row);
+
+        // Prominent UU UDP Technical Barrier Alert whenever UU mode is selected
+        if self.mode == AccelMode::Uu {
+            let uu_warn = container(
+                row![
+                    icons::svg_icon(icons::ALERT, 16.0, theme::RED_SOFT),
+                    column![
+                        text("【UU 加速存在底层技术阻碍 · 强烈推荐优先使用雷神】")
+                            .size(12)
+                            .color(theme::RED_SOFT)
+                            .font(Font {
+                                weight: iced::font::Weight::Bold,
+                                ..FONT_UI
+                            }),
+                        text("UU 本地代理仅开放 TCP，且闭源驱动白名单只放行暴雪官服 IP，无法代理社区服对局核心 UDP 13730（UU 面板显示 0% 丢包仅为官服探针，实际对局仍在直连公网易丢包）。")
+                            .size(11.5)
+                            .color(theme::TEXT_PRIMARY),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(
+                        row![
+                            icons::svg_icon(icons::ZAP, 13.0, theme::BG_CANVAS),
+                            text("改用雷神（推荐）").size(11.5).font(Font {
+                                weight: iced::font::Weight::Bold,
+                                ..FONT_UI
+                            }),
+                        ]
+                        .spacing(5)
+                        .align_y(Vertical::Center),
+                    )
+                    .padding([6, 12])
+                    .style(theme::hero_button_style)
+                    .on_press(Message::SelectMode(AccelMode::Leigod)),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(theme::alert_banner_style(true));
+            root_col = root_col.push(uu_warn);
+        }
+
+        root_col = root_col.push(config_card).push(action_row);
         if let Some((ref t_msg, ok)) = self.toast {
             root_col = root_col.push(
                 container(
@@ -2833,13 +2897,43 @@ impl App {
                     "单人训练靶场秒退是社区服已知限制，去「自定义游戏」里找训练靶场房间即可练枪。"
                 ),
                 tip_box(
-                    "4. 玩完记得暂停",
-                    "退出游戏后切回「加速与启动」点「停止并暂停计时」，避免雷神后台持续扣除时长。"
+                    "4. 退游自动防忘停",
+                    "默认开启「退游 60s 自动停雷神」，关闭游戏后 60 秒自动停止加速并暂停计时；也可手动点停止。"
                 ),
             ]
             .spacing(10),
         ]
         .spacing(10);
+
+        let accel_choice_card = container(
+            column![
+                row![
+                    icons::svg_icon(icons::ALERT, 15.0, theme::RED_SOFT),
+                    text("加速器选择建议：强烈推荐优先使用「雷神加速」（UU 丢包技术阻碍说明）")
+                        .size(13)
+                        .color(theme::RED_SOFT)
+                        .font(Font {
+                            weight: iced::font::Weight::Bold,
+                            ..FONT_UI
+                        }),
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+                text("• OpenWatch 大厅登录走 TCP（13726），但真正决定对局手感、子弹与技能同步的核心流量走 UDP 13730。")
+                    .size(12)
+                    .color(theme::TEXT_PRIMARY),
+                text("• 雷神加速（强烈推荐）：提供完整 TCP + UDP 代理通道，内置 Mihomo TUN 可将整个社区服 /32 全流量送入专线，实测 0% 丢包（且支持国服免费 BGP 线路与退游自动暂停计时）。")
+                    .size(12)
+                    .color(theme::GREEN_SOFT),
+                text("• 网易 UU（技术受限）：UU 本机代理端口仅开放 TCP 转发，且其闭源驱动仅放行暴雪官方服 IP 白名单，无法在不逆向破解驱动的前提下接管第三方社区服 UDP 13730。开启 UU 后对局 UDP 实际仍在裸连公网（UU 客户端显示的 0% 丢包仅为暴雪官服探针），因此对局极易丢包，仅作登录备选。")
+                    .size(12)
+                    .color(theme::AMBER_HI),
+            ]
+            .spacing(5),
+        )
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(theme::alert_banner_style(true));
 
         let mut content = column![header].spacing(12);
         if let Some((ref t_msg, ok)) = self.toast {
@@ -2861,7 +2955,11 @@ impl App {
                 )),
             );
         }
-        content = content.push(chk_card).push(srv_col).push(tips_grid);
+        content = content
+            .push(accel_choice_card)
+            .push(chk_card)
+            .push(srv_col)
+            .push(tips_grid);
 
         scrollable(content.padding(Padding {
             top: 0.0,
@@ -3079,7 +3177,7 @@ impl App {
                                 weight: iced::font::Weight::Bold,
                                 ..FONT_UI
                             }),
-                        container(text("v2.2.0").size(11).color(theme::AMBER_HI))
+                        container(text("v2.2.1").size(11).color(theme::AMBER_HI))
                             .padding([2, 8])
                             .style(theme::badge_style(
                                 theme::AMBER_BG,

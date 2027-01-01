@@ -524,7 +524,30 @@ pub fn analyze_diagnostics(
         });
     }
 
-    // 11. Live environment checks (Battle.net / Clash TUN)
+    // 11. Live environment checks (UU UDP limit / Battle.net / Clash TUN)
+    let uu_active = snap.active_provider.as_deref() == Some("uu");
+    let manual_uu_loss = !manual_trimmed.is_empty()
+        && lower.contains("uu")
+        && (lower.contains("丢包") || lower.contains("loss") || lower.contains("udp") || lower.contains("卡"));
+    if uu_active || manual_uu_loss {
+        push_once(DiagItem {
+            id: "uu_no_udp".into(),
+            code: "UU_NO_UDP_LIMIT".into(),
+            title: "当前 UU 模式无法代理对局 UDP 13730（对局丢包根因）".into(),
+            summary: "受限于网易 UU 本机代理仅开放 TCP 且闭源驱动白名单只放行暴雪官服 IP，社区服对局核心 UDP 13730 实际仍在裸连公网（UU 界面显示的 0% 丢包仅为官服探针）。该限制在不破解驱动的前提下无法绕过。".into(),
+            steps: vec![
+                "强烈推荐点击右侧「切换雷神加速（TCP+UDP）」，完整接管大厅 TCP 与对局 UDP 13730 实现零丢包".into(),
+                "若只玩国服上海/济南且本地宽带直连不抖动，也可直接使用「直连启动」".into(),
+            ],
+            raw_snippet: if uu_active {
+                "当前激活加速通道: provider=uu (TCP-only, UDP 13730 回落直连)".into()
+            } else {
+                find_line("uu")
+            },
+            severity: DiagSeverity::Warning,
+            fix: QuickFix::SwitchToLeigod,
+        });
+    }
     if snap.bnet_running {
         push_once(DiagItem {
             id: "env_bnet".into(),
@@ -781,6 +804,15 @@ mod tests {
         assert!(codes.contains(&"LAUNCH_ARGS_INVALID"), "codes={:?}", codes);
         assert!(codes.contains(&"LEIGOD_LOG_TOKEN_MISSING"), "codes={:?}", codes);
         assert!(codes.contains(&"UU_NOT_RUNNING"), "codes={:?}", codes);
+    }
+
+    #[test]
+    fn diagnoses_uu_udp_limitation() {
+        let mut snap = clean_snap();
+        snap.active_provider = Some("uu".into());
+        let (items, _) = analyze_diagnostics(&snap, &[], "");
+        let codes: Vec<&str> = items.iter().map(|i| i.code.as_str()).collect();
+        assert!(codes.contains(&"UU_NO_UDP_LIMIT"), "codes={:?}", codes);
     }
 
     #[test]
