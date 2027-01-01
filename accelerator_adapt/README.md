@@ -1,125 +1,79 @@
-# OpenWatch 社区服 × Netch 加速适配器
+# OpenWatch 社区服 · 内置 Mihomo TUN 加速适配器
 
 > [!IMPORTANT]
-> **本适配器仅供学习、技术研究与交流使用。** 请勿用于商业盈利、破坏网络秩序或违反你所在地法律法规及服务条款的场景；使用所产生的一切风险与后果由使用者自行承担。
+> **本项目为开源免费项目，仅供学习、技术研究与交流使用。** 请勿用于商业盈利、破坏网络秩序或违反你所在地法律法规及服务条款的场景；下载、使用或分发所产生的一切风险与后果均由使用者自行承担。
 
-让 **网易 UU 加速器** 和 **雷神加速器** 都能驱动现有的 Netch 前端或内置 Mihomo TUN 前端，为 OpenWatch 守望先锋社区服（`35.213.172.108`）建立专用加速路径。
+将本机已登录的 **雷神加速器** 或 **网易 UU 加速器** 线路直接桥接到内置 **Mihomo TUN（`OWAccel`）**，仅接管 OpenWatch 社区服目标 `/32` IP（及可选的 OOPZ 语音分流），无需 Netch 等任何第三方代理前端，不修改任何已安装加速器客户端、服务或订阅。
 
-默认流程是：**在 OpenWatch 启动器里点 Play → Netch 的进程模式接管 Overwatch/Launcher → 游戏流量经专用 Netch 场景发往所选加速器的上游节点**。两个加速器各自对应一个独立 Netch 场景，已安装的 UU/雷神程序与你原有的 Netch 订阅、节点和其他场景都保持原样。
+## 支持路径与区服
 
-## 当前状态（2027-01-01 实测）
+| 路径 | 传输层 | 核心机制 |
+| --- | --- | --- |
+| **雷神加速（推荐）** | **TCP + UDP** | 读取当前登录会话向雷神官方云端申请短时节点 → 经环境变量交由未修改的 `leigod-oss-core v2.5.5` 在 `127.0.0.1:17894` 提供 SOCKS5 → TCP + UDP 真实双向探针通过后启动内置 Mihomo TUN；停止时自动清理凭据并暂停云端计时。 |
+| **UU 加速** | **仅 TCP** | 调用 `uu-cli.exe` 自动切换国服（`57283d26a26c75115d1b0a9c`）或国际服（`57440eeaa26c7518afd7b881`）对应区服 → 本地 `127.0.0.1:17895` 桥接动态追踪 `Overwatch.exe` PID（不强拉游戏，登录前直连透传，点 `Play` 后 1.5 秒内自动切入 UU 通道）→ 内置 Mihomo TUN 仅转发社区服 TCP 端口。 |
 
-| 路径 | 状态 |
-| --- | --- |
-| UU → Netch | **已接通**：官方“守望先锋国际服 / 亚服 / 新加坡”进入 `boosting`，本地桥接通过 TLS 1.3 节点探测，Netch 成功切入 `OpenWatch Netch - UU (TCP)`，停止可正常回收。 |
-| 雷神 → Netch | **已接通**：通过当前雷神登录会话向官方接口申请新鲜节点（默认新加坡模式三），真实 TCP + UDP 代理探针均通过；Netch 切入 `OpenWatch Netch - Leigod (TCP+UDP)`，其内置 NAT 测试返回 `Success / EndpointIndependent`，停止会断开场景并暂停该次官方加速会话。 |
-| 账号进服 / 对局 | 未代替账号操作验证整局体验。脚本只负责加速链路；实际进服仍需在 OpenWatch 启动器完成登录，延迟与丢包以游戏内和 Netch 实时显示为准。 |
+支持 `-Region` 参数：
 
-- **雷神提供 TCP + UDP**：适配器使用未修改的 `leigod-oss-core v2.5.5`，同时开放 SOCKS5 的 TCP CONNECT 与 UDP ASSOCIATE。
-- **UU 这条路径只接管 TCP**：公开研究和本机实测都表明 UU `local_proxy` 的授权通道为 TCP；Netch 的 UU 模式关闭 UDP 拦截。游戏的必要 UDP（例如 13730）是否需要额外通路，以实际进服/对局检验为准，不把它算作 UU 已验证能力。
+| Region | 说明 | 雷神线路策略 |
+| --- | --- | --- |
+| `sh` | 国服上海（腾讯云 `150.158.106.142`） | 免费国服条目（`2662/4525`），按省份就近 BGP + 腾讯云亲和，同路由覆盖济南 `43.249.194.61` |
+| `cn` | 国服济南（`43.249.194.61`） | 免费国服条目（`2662/4525`），按省份就近 BGP，同路由覆盖上海 `150.158.106.142` |
+| `sg` | 新加坡（`35.213.172.108`） | 国际服新加坡延迟优先（同延迟优先 `399` BGP） |
+| `jp` / `kr` / `tw` | 日服 / 韩服 / 港台服（预置 + 自动读取 `settings.json` 自定义服） | 对应国际服大区延迟优先 |
+| `na` | 美西洛杉矶（`172.233.155.136`）+ 美东 Glorp（含分离 UDP 对局 IP `159.195.232.123` 及日志自动发现） | 北美延迟优先 |
+| `eu` | 欧服法兰克福 1/2（`35.207.93.2`、`104.111.32.148`） | 欧服延迟优先 |
+| `oce` | 大洋洲（`203.84.232.104`） | 澳服延迟优先 |
 
-## 用法
+## 命令行用法
 
-### 前提
-
-- Windows 10/11 x64，PowerShell 5.1+。
-- **以管理员身份运行 PowerShell**。Netch 的进程模式（netfilter2）、启动 UU 官方条目及部分系统操作需要提升；`doctor` 和 `status` 普通权限也可查看。
-- Node.js 22+、Python 3.10+（脚本会自动寻找，也可用 `OPENWATCH_NODE`、`LEIGOD_PYTHON` 指定）。
-- 两个加速器均已安装、登录且服务在运行；默认使用 `-Frontend netch` 时，Netch 位于 `<工具根目录>\Netch`（可用 `-NetchRoot` 指向其他目录）。
-- OpenWatch 客户端沿用原有安装，游戏账号会话由用户自己管理。
-
-### 自检
+在管理员 PowerShell 中运行（`doctor` 与 `status` 在普通权限下也可只读运行）：
 
 ```powershell
 $acc = (Resolve-Path '.\accelerator_adapt\scripts\OpenWatchAccel.ps1').Path
-powershell -NoProfile -ExecutionPolicy Bypass -File $acc -Action doctor
-```
 
-会检查 UU/雷神进程与目录、Python/Node、雷神云端协议自测、旧内存提取器自测、Mihomo 配置，以及 Netch 前端是否已安装自己的两个节点/场景/模式。
+# 1. 环境自检（含 Mihomo 语法校验、UU 专用 TCP-only 校验与选线单测）
+powershell -NoProfile -ExecutionPolicy Bypass -File $acc -Action doctor -Region sh
 
-### 启动 UU 路径（Netch 前端）
+# 2. 启动雷神加速（TCP + UDP）
+& $acc -Action start -Provider leigod -Region sh
+& $acc -Action start -Provider leigod -Region sg
+& $acc -Action start -Provider leigod -Region na -WithOopz
 
-在管理员 PowerShell 中：
+# 3. 启动 UU 加速（仅 TCP，绝不自动启动游戏）
+& $acc -Action start -Provider uu -Region sh
 
-```powershell
-& $acc -Action start -Provider uu
-```
-
-依次执行：
-
-1. 调用 UU 官方控制端选择“守望先锋国际服 → 亚服 → 新加坡”的官方条目；
-2. 若没有 `Overwatch.exe`，先启动一个游戏进程用于 UU 的进程授权；
-3. 在 `127.0.0.1:17895` 启动本地 SOCKS5 反代桥接，把连接转换为 UU `local_proxy` 的 22 字节授权头格式，并用 TLS 1.3 探测节点；
-4. 首次使用时在 Netch 中添加两个专用 SOCKS 节点、两个场景和对应模式；
-5. 通过 Netch 全局热键 `Ctrl+Alt+Shift+F9` 切入 `OpenWatch Netch - UU (TCP)` 场景（进程模式，仅 TCP）。
-
-之后从 **OpenWatch 启动器** 选择 `35.213.172.108:13726` 并点 Play，按提示登录。停止 UU 加速或退出 UU 登录前先执行停止命令，否则桥接会失去授权。
-
-### 启动雷神路径（Netch 前端）
-
-只需保持雷神已安装、已登录且服务在运行，无需事先手动点“开始加速”。在管理员 PowerShell 中：
-
-```powershell
-& $acc -Action start -Provider leigod
-```
-
-依次执行：
-
-1. 读取当前雷神登录会话参数，向雷神官方云端申请新加坡线路的新鲜连接节点；**不修改雷神安装文件，不伪造或重复登录**；
-2. 在内存/受控状态中把短时节点凭据交给 `leigod-oss-core.exe`（不放在命令行里）；
-3. 通过 OSS 的本地 SOCKS5 `127.0.0.1:17894` 做真实 TCP 与 UDP 双向探针，只接受两者均通过的节点；
-4. 通过 Netch 热键 `Ctrl+Alt+Shift+F10` 切入 `OpenWatch Netch - Leigod (TCP+UDP)` 场景，由 Netch 接管 OpenWatch/Overwatch 的 TCP、UDP、DNS 和 ICMP 流量。
-
-随后从 OpenWatch 启动器进游戏。需要切换回 UU 时直接运行 UU 的启动命令，脚本会先停掉雷神这条适配路径。
-
-### 停止与状态
-
-```powershell
+# 4. 查看运行状态 / 停止并暂停雷神计时
 & $acc -Action status
-& $acc -Action stop -Provider uu       # 断开 Netch 的 UU 场景，停桥接，停止 UU 官方该条目
-& $acc -Action stop -Provider leigod    # 断开 Netch 的雷神场景，停 OSS，暂停本次云端会话
-& $acc -Action stop -Provider all       # 仅当 Netch 当前是这两个专用场景之一才断开，再清理两条适配路径
+& $acc -Action stop -Provider all
 ```
 
-脚本不主动关闭 `Netch.App.exe`、`OpenWatchLauncher.exe` 或你的其他 Netch 会话。雷神的短时节点缓存、运行日志会在停止时清除；不会停止或退出雷神登录，它的安装保持原样。`stop -Provider leigod` 暂停的是适配器向官方申请的这次加速会话，避免停止后仍计时。
+常用可选参数：`-LeigodDir`、`-UuDir`、`-NodeExe`、`-GameExe`、`-WithOopz`、`-OopzProxyPort`、`-LeigodLineId`、`-TunStack mixed|system|gvisor`。
 
-### 可选：不经过 Netch 的独立 TUN
-
-`-Frontend mihomo` 使用内置 Mihomo 核心临时启动仅含 OpenWatch 的 `OWAccel` TUN 做端口/IP 分流；桌面启动器里的“免 Netch · 内置 Mihomo TUN”开关对应的就是这条路径。默认路径是 `-Frontend netch`；两者不要同时启用。
-
-## 组件
+## 目录组件
 
 ```text
 accelerator_adapt/
-├─ bin/                       第三方二进制不入库，见 bin/README.md
-│  ├─ README.md               放置位置、来源与 SHA-256 说明
-│  ├─ uu-cli.exe              从本机 UU 官方组件取得的命令行控制端（自备）
-│  ├─ leigod-oss-core.exe     雷神协议桥接核心 v2.5.5（未修改，自备）
-│  └─ mihomo.exe              仅 -Frontend mihomo 使用（自备）
-├─ runtime/node/node.exe      可选：Node.js 运行时（自备；也可用系统 node）
-├─ config/servers.json         社区服 IP 与 TCP/UDP 端口
-├─ scripts/OpenWatchAccel.ps1  启停、状态、自检、Netch 配置与场景切换
+├─ bin/                       第三方二进制（不入库，见 bin/README.md）
+│  ├─ README.md
+│  ├─ uu-cli.exe              UU 官方命令行控制端
+│  ├─ leigod-oss-core.exe     雷神协议桥接核心 v2.5.5（原样未修改）
+│  └─ mihomo.exe              内置 Mihomo TUN 核心（创建 OWAccel 虚拟网卡）
+├─ runtime/node/node.exe      可选：内置绿色 Node.js（免系统安装）
+├─ config/servers.json         社区服基准 IP 与 TCP/UDP 端口清单
+├─ scripts/OpenWatchAccel.ps1  主控制器（必须保持 UTF-8 with BOM）
 ├─ tools/
-│  ├─ uu_socks_bridge.mjs      SOCKS5 → UU local_proxy 授权通道
-│  ├─ uu_tunnel_probe.mjs      UU 路径 TLS 探针
-│  ├─ leigod_cloud_node.mjs    使用当前雷神官方会话申请/暂停节点
-│  ├─ leigod_extract_node.py   旧的 SDK 内存提取器（仅作回退）
-│  ├─ probe_socks.py           SOCKS5 TCP 探针（可带用户名密码认证）
-│  ├─ probe_udp.py             SOCKS5 UDP 探针
-│  └─ netch_config.mjs         Netch 节点/场景/模式安装与状态检查
-└─ state/                      运行日志、PID、临时节点缓存；停止后敏感缓存会清除
+│  ├─ leigod_cloud_node.mjs    雷神云端选线、节点申请、暂停与 --selftest
+│  ├─ leigod_extract_node.py   旧版 SDK 内存兜底提取器（可选）
+│  ├─ uu_socks_bridge.mjs      SOCKS5 → UU local_proxy 动态进程追踪桥
+│  ├─ uu_tunnel_probe.mjs      UU 隧道 TCP/TLS 真实转发探针
+│  ├─ probe_socks.py           可选 Python SOCKS5 TCP 探针（脚本已内置纯 PS 回退）
+│  └─ probe_udp.py             可选 Python SOCKS5 UDP 探针（脚本已内置纯 PS 回退）
+└─ state/                      运行 PID、临时配置与日志（停止时自动清理敏感文件，不入库）
 ```
 
-## 实现要点与排障
+## 关键实现与安全边界
 
-- **Netch 前端**：脚本只向 Netch 的配置中添加 `OpenWatch Netch - UU (TCP)` 与 `OpenWatch Netch - Leigod (TCP+UDP)` 两个节点/场景；用 Netch 自己注册的 `Ctrl+Alt+Shift+F9/F10` 切换场景，用 `Ctrl+Alt+0` 断开。若热键被其他程序占用，切换会失败并报错。切换另一个加速器时，脚本先断开当前专用场景，再切到目标场景。
-- **UU 授权边界**：UU 的 `127.0.0.1:1111` 按连接来源的进程 PID 的映像名做授权；脚本会确保存在 `Overwatch.exe` 并把其 PID 交给桥接。Netch 只负责 Netch 自己的拦截与上游选择，不更改 UU 的安装或登录。
-- **雷神节点有效期**：节点凭据为短时轮换凭据，只保存在 `state\leigod-node.json` 供当前进程使用；给 OSS 时走环境变量。遇到节点探针失败时先看 `state\leigod-oss.stderr.log`（停止后该日志会被清除，重新启动会重建）。
-- **不要泄露**：`state` 中可能含临时节点信息或运行日志，不要上传、提交或发给他人。
-- 如 OpenWatch 显示“游戏通道被拒/打不开”，先 `stop -Provider all`，确认 Netch 已断连，再重新启动对应加速器路径并只保留一个出口重试，避免在多个代理/加速路径间反复登录。
-
-## 来源
-
-- UU `local_proxy` 授权协议参考本地留存的 `uu-linux-hybrid` 研究记录；本目录的桥接器为独立实现。
-- 雷神节点桥接使用开源 `leigod-oss-core v2.5.5`，保留其许可证。
-- 适配器不收集账号密码，也不会把游戏账号发送到上述控制逻辑之外；所有登录都在 UU、雷神与 OpenWatch 官方客户端内完成。
+- **动态 IP 自动发现**：自动解码 `%LOCALAPPDATA%\OpenWatch\PlayerClient\synced-servers.json`、读取 `settings.json` 当前选服并扫描 `openwatch-join.log` 中的 `[route]` / `[voice]` / `[lobby-filter]` 记录，兼容多 IP 分离（如美东 Glorp 对局 UDP IP）和新增自定义社区服。
+- **多目标探针自动回退**：国内 `sh` / `cn` 探针依次检测 `150.158.106.142` 与 `43.249.194.61`，任一在线即可通过验证，不因某一社区服临时维护而阻断启动。
+- **防回环保护**：UU TCP-only 模式下自动绑定物理网卡作为 `OW-DIRECT` 出接口并放行 `PROCESS-NAME,node.exe`，防止启动器直连透传回环进 `OWAccel`。
+- **隐私与凭据**：节点短时凭据通过环境变量传递给 `leigod-oss-core.exe`（不进命令行），停止时立即删除 `state\leigod-node.json` 与桥接日志；所有账号登录均在官方客户端内完成。

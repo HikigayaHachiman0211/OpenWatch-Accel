@@ -1,93 +1,84 @@
-# 构建与发布
+# 构建与发布指南
 
-本文说明如何从本仓库源码构建一键启动器、如何补齐运行时第三方组件，以及发布 Release 时建议包含的内容。
+本文说明如何从源码构建 `OpenWatch_一键启动器.exe`、补齐本地运行所需的第三方组件，以及发布 Release 便携包的规范。
 
 ## 1. 环境要求
 
-| 依赖 | 版本（实测） | 用途 |
-|---|---|---|
-| Windows | 10 / 11 x64 | 运行与构建目标 |
-| Rust stable（MSVC 工具链） | rustc / cargo 1.97.0 | 构建 `ow_launcher_ui` |
-| Visual Studio Build Tools | 2022，勾选“使用 C++ 的桌面开发” | MSVC 链接器与 Windows SDK |
-| PowerShell | 5.1（系统自带） | `OpenWatchAccel.ps1` 运行时 |
-| Node.js | 22+（实测 v24.12.0） | 运行 `accelerator_adapt/tools/*.mjs` 桥接脚本 |
-| Python | 3.10+（实测 3.10.11） | 雷神 SOCKS5 / UDP 探测工具 |
-| Git | 任意较新版本 | 克隆仓库 |
-
-启动器界面用到的 `iced`、`rfd` 等依赖由 Cargo 按 `Cargo.lock` 拉取，无需手动安装。
+| 依赖 | 实测版本 | 必需性 | 用途 |
+|---|---|---|---|
+| Windows | 10 / 11 x64 | 必需 | 运行与构建目标 |
+| Rust stable（`x86_64-pc-windows-msvc`） | `1.97.0` | 构建必需 | 编译 `ow_launcher_ui` |
+| Visual Studio Build Tools | 2022（含 C++ 桌面开发与 Windows SDK `rc.exe`） | 构建必需 | MSVC 链接器与嵌入 `.ico` 资源 |
+| PowerShell | 5.1（系统自带） | 运行必需 | 执行 `OpenWatchAccel.ps1` |
+| Node.js | 22+（实测 `v24.12.0`） | 加速必需 | 运行 `accelerator_adapt/tools/*.mjs`（支持便携内置 `runtime/node/node.exe`） |
+| Python | 3.10+ | 可选 | 仅雷神 SDK 内存回退兜底用（脚本已内置纯 PowerShell SOCKS5 TCP/UDP 探针） |
 
 ## 2. 构建一键启动器
 
-在仓库根目录执行：
+在仓库根目录执行（已配置 `.cargo/config.toml` 静态链接 `+crt-static`，零 `VCRUNTIME140.dll` 依赖）：
 
 ```powershell
 cargo build --release --locked --manifest-path ow_launcher_ui\Cargo.toml
 ```
 
-产物：`ow_launcher_ui\target\release\openwatch_oneclick.exe`（约 10 MB，release 配置已开 LTO / strip / panic abort）。
+产物位于 `ow_launcher_ui\target\release\openwatch_oneclick.exe`（约 `9.7 MB`，已内嵌多分辨率图标与版本信息）。
 
-无界面自检与跳过自提权：
+### 无界面自检与调试参数
 
 ```powershell
-.\ow_launcher_ui\target\release\openwatch_oneclick.exe --self-check self-check.txt
+# 无界面环境自检（不弹 UAC、不弹窗，结果写入指定文件）
+Start-Process -FilePath .\ow_launcher_ui\target\release\openwatch_oneclick.exe -ArgumentList @('--self-check', 'self-check.txt') -Wait
+Get-Content .\self-check.txt
+
+# 非管理员预览界面 / 强制重看首次免责声明 / 直达关于页
 .\ow_launcher_ui\target\release\openwatch_oneclick.exe --no-elevate
+.\ow_launcher_ui\target\release\openwatch_oneclick.exe --no-elevate --show-disclaimer
+.\ow_launcher_ui\target\release\openwatch_oneclick.exe --no-elevate --tab about
 ```
 
-`--self-check <输出文件>` 只做一次环境探测并把 `SELF_CHECK_OK` 报告写到你指定的文件（不带输出路径时报告不落盘），不会启动加速或弹 UAC，也不会把报告打印到控制台。
-
-脚本语法检查（可选，CI 也会跑）：
+### 本地脚本校验（与 CI 一致）
 
 ```powershell
 Get-ChildItem accelerator_adapt\tools -Filter *.mjs | ForEach-Object { node --check $_.FullName }
+node accelerator_adapt\tools\leigod_cloud_node.mjs --selftest
 $tokens = $null; $errors = $null
 [void][System.Management.Automation.Language.Parser]::ParseFile(
   (Resolve-Path 'accelerator_adapt\scripts\OpenWatchAccel.ps1').Path, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { $errors | ForEach-Object { $_.Message }; exit 1 }
 ```
 
-## 3. 组装完整运行时目录
+## 3. 组装完整运行目录
 
-从源码跑**完整加速**时，把仓库内容与第三方组件按如下结构放到同一个目录（`<工具根目录>`）：
+从源码运行完整加速时，按如下目录组织（加速工具可直接放在游戏目录的独立子目录中，启动器会自动发现同目录及上级目录的官方启动器）：
 
 ```text
-OpenWatch_一键启动器.exe        # 由 openwatch_oneclick.exe 改名，或直接放 openwatch_oneclick.exe
-accelerator_adapt/
-  README.md
-  config/servers.json            # 社区服地址、默认端口、节点/线路配置
-  scripts/OpenWatchAccel.ps1
-  tools/*.mjs *.py
-  bin/README.md
-  bin/uu-cli.exe                 # 第三方，用户自备（见 bin/README.md）
-  bin/leigod-oss-core.exe        # 第三方，用户自备
-  bin/mihomo.exe                 # 第三方，用户自备（仅内置 Mihomo TUN 需要）
-  runtime/node/node.exe          # 可选；Node.js Windows x64 运行时
-  state/                         # 运行时自动生成：状态、PID、日志、临时节点凭据 —— 不提交
-OpenWatchLauncher.exe            # OpenWatch 启动器（单独获取；GUI 会自动扫描常见位置）
-Netch/Netch.App.exe              # 可选；使用 Netch 前端时才需要（-NetchRoot 可指向别处）
+OpenWatch_加速工具/
+├─ OpenWatch_一键启动器.exe          # 由 openwatch_oneclick.exe 改名
+├─ accelerator_adapt/
+│  ├─ README.md
+│  ├─ config/servers.json
+│  ├─ scripts/OpenWatchAccel.ps1
+│  ├─ tools/*.mjs *.py
+│  ├─ bin/
+│  │  ├─ README.md
+│  │  ├─ uu-cli.exe                  # 第三方（自备，见 bin/README.md）
+│  │  ├─ leigod-oss-core.exe         # 第三方（自备，v2.5.5）
+│  │  └─ mihomo.exe                  # 第三方（自备，内置 TUN 核心）
+│  ├─ runtime/node/node.exe          # 可选；内置绿色 Node.js（免安装）
+│  └─ state/                         # 运行时自动生成（不提交、不打包）
+└─ docs/QUICKSTART.md                # 玩家上手指南
 ```
 
-不要为了“从源码跑”去携带游戏本体：启动器只负责调起已安装的 OpenWatch Launcher，游戏目录与存档由用户自己的启动器管理。
+> 仅保留 `OpenWatch_一键启动器.exe`（不带 `accelerator_adapt/`）时，程序会自动切换为**国服免提权轻量模式**，不弹 UAC、专注体检、直连测速与一键防黑屏。
 
-## 4. 发布包与 Release
+## 4. Release 打包与合规核查
 
-建议的发布物拆分：
+1. **绝不打包**：游戏客户端本体（`Overwatch.exe` / `.7z`）、`accelerator_adapt/state/`、`accelerator_adapt/research/`、`openwatch_launcher_config.json`（保留首次启动免责声明弹窗）、个人账号登录缓存。
+2. **UTF-8 文件名打包**：使用 7-Zip `-tzip -mcu=on` 打包并执行 `7z t` 校验，随包附带 `SHA256SUMS.txt`。
+3. **第三方许可**：若 Release 便携包附带 Mihomo（GPL-3.0）等组件，请保留对应许可证说明与上游源码链接。
 
-1. **Git 仓库**：只包含本仓库自有源码、文档与 CI（即当前目录内容）。`.gitignore` 已排除 `target/`、第三方二进制、`state/`、本地配置与压缩包。
-2. **GitHub Release 资产**：把组装好的完整便携包（桌面启动器 + `accelerator_adapt` 加速桥 + 所需第三方组件）作为附件上传。发布前本地解压到干净目录跑一遍，并生成 `SHA256SUMS.txt` 一并附上。
-3. **CI 产物**：每次 push 自动上传未改名的 `openwatch_oneclick.exe` 构建产物（Actions → 对应运行 → Artifacts）。
+## 5. 常见构建排障
 
-生成校验和示例：
-
-```powershell
-Get-FileHash <发布包>.zip -Algorithm SHA256
-```
-
-如果 Release 附件里带 Netch、Mihomo 等 GPL-3.0 组件，记得同时附上其许可证文本，并保留上游源码获取方式（Netch 自带 `licenses/` 目录）。
-
-## 5. 常见构建问题
-
-- **`link.exe not found` / `mt.exe` 相关报错**：Build Tools 里缺少 MSVC C++ 工作负载或 Windows SDK，用 Visual Studio Installer 补装后重开终端。
-- **`error: linker 'link.exe' not found` 但 VS 已装**：确认安装的是 `stable-x86_64-pc-windows-msvc` 而不是 GNU 工具链：`rustup show`。
-- **CI 里 `--self-check` 看起来没有输出**：它只写文件、不打印到控制台。用 `Start-Process -Wait -PassThru` 等 GUI 子系统进程退出，再读取 `--self-check` 后面那个输出文件（例如 `self-check.txt`）。
-- **脚本报“找不到 Node.js”**：安装 Node.js 22+，或设置环境变量 `OPENWATCH_NODE` 指向 `node.exe`，或在便携包里放 `accelerator_adapt/runtime/node/node.exe`。
-- **运行脚本时中文乱码或解析出错**：`accelerator_adapt/scripts/OpenWatchAccel.ps1` 以 UTF-8 with BOM 保存（Windows PowerShell 5.1 读取中文需要 BOM），编辑时保持该编码，不要另存成 ANSI 或去掉 BOM。
+- **国内 `cargo build` 卡在 `Updating crates.io index`**：为终端配置本机代理（`$env:HTTPS_PROXY='http://127.0.0.1:7897'`）或 sparse 镜像源。
+- **缺少 `rc.exe` / `link.exe`**：通过 Visual Studio Installer 勾选「使用 C++ 的桌面开发」与最新 Windows 10/11 SDK，并确认 `rustup show` 使用 `x86_64-pc-windows-msvc`。
+- **PowerShell 中文解析报错**：`OpenWatchAccel.ps1` 必须保存为 **UTF-8 with BOM**（Windows PowerShell 5.1 要求）。
