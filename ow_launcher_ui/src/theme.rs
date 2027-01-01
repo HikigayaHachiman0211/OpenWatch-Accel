@@ -218,6 +218,68 @@ pub fn disclaimer_accent_bar_style(_theme: &Theme) -> container::Style {
     }
 }
 
+pub fn alert_banner_style(is_error: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(if is_error {
+            Color::from_rgba(0.957, 0.247, 0.369, 0.13)
+        } else {
+            Color::from_rgba(0.976, 0.620, 0.102, 0.13)
+        })),
+        text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: if is_error {
+                Color::from_rgba(0.957, 0.247, 0.369, 0.55)
+            } else {
+                Color::from_rgba(0.976, 0.620, 0.102, 0.55)
+            },
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn diag_card_style(border_col: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(BG_CARD)),
+        text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: border_col,
+            width: 1.1,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+            offset: Vector::new(0.0, 3.0),
+            blur_radius: 12.0,
+        },
+        snap: true,
+    }
+}
+
+pub fn bar_track_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.15, 0.19, 0.28))),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn bar_fill_style(col: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(col)),
+        border: Border {
+            radius: 999.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Button Styles
 // ---------------------------------------------------------------------------

@@ -346,7 +346,7 @@ pub const GUIDE_SERVERS: [GuideServerRow; 7] = [
     GuideServerRow { tag: "OCE",   name: "大洋洲 OCE", note: "新西兰 / 澳洲节点", addr: "203.84.232.104:13726", code: "openwatch", region_key: "oce" },
 ];
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Debug)]
 pub struct UserConfig {
     pub launcher_path: String,
     pub game_path: String,
@@ -355,6 +355,22 @@ pub struct UserConfig {
     pub node_path: String,
     pub oopz_proxy_port: String,
     pub disclaimer_accepted: bool,
+    pub auto_stop_on_exit: bool,
+}
+
+impl Default for UserConfig {
+    fn default() -> Self {
+        Self {
+            launcher_path: String::new(),
+            game_path: String::new(),
+            leigod_path: String::new(),
+            uu_path: String::new(),
+            node_path: String::new(),
+            oopz_proxy_port: String::new(),
+            disclaimer_accepted: false,
+            auto_stop_on_exit: true,
+        }
+    }
 }
 
 impl UserConfig {
@@ -377,12 +393,15 @@ impl UserConfig {
             oopz_proxy_port: json_str_field(&text, "oopz_proxy_port").unwrap_or_default(),
             disclaimer_accepted: json_str_field(&text, "disclaimer_accepted")
                 .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+            auto_stop_on_exit: json_str_field(&text, "auto_stop_on_exit")
+                .map(|v| !v.eq_ignore_ascii_case("false"))
+                .unwrap_or(true),
         }
     }
 
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let json = format!(
-            "{{\n  \"launcher_path\": \"{}\",\n  \"game_path\": \"{}\",\n  \"leigod_path\": \"{}\",\n  \"uu_path\": \"{}\",\n  \"node_path\": \"{}\",\n  \"oopz_proxy_port\": \"{}\",\n  \"disclaimer_accepted\": {}\n}}\n",
+            "{{\n  \"launcher_path\": \"{}\",\n  \"game_path\": \"{}\",\n  \"leigod_path\": \"{}\",\n  \"uu_path\": \"{}\",\n  \"node_path\": \"{}\",\n  \"oopz_proxy_port\": \"{}\",\n  \"disclaimer_accepted\": {},\n  \"auto_stop_on_exit\": {}\n}}\n",
             json_escape(&self.launcher_path),
             json_escape(&self.game_path),
             json_escape(&self.leigod_path),
@@ -390,6 +409,7 @@ impl UserConfig {
             json_escape(&self.node_path),
             json_escape(&self.oopz_proxy_port),
             if self.disclaimer_accepted { "true" } else { "false" },
+            if self.auto_stop_on_exit { "true" } else { "false" },
         );
         std::fs::write(Self::config_file(root), json).map_err(|e| e.to_string())
     }

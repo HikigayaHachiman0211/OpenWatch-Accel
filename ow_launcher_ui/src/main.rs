@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod backend;
+mod diag;
 mod icons;
 mod theme;
 
@@ -11,6 +12,11 @@ use backend::{
     set_clipboard_text, spawn_accel_worker, spawn_standalone_doctor_worker, workspace_root,
     AccelMode, LauncherOption, RegionOption, StatusSnapshot, UserConfig, WorkerEvent,
     GUIDE_SERVERS, REGIONS,
+};
+use diag::{
+    analyze_diagnostics, build_sanitized_support_report, kill_stale_overwatch_processes,
+    ping_all_servers_concurrent, DiagItem, DiagSeverity, QuickFix, ServerPingResult,
+    TelemetryReport,
 };
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
@@ -35,6 +41,7 @@ const GITHUB_REPO_URL: &str = "https://github.com/HikigayaHachiman0211/OpenWatch
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Dashboard,
+    Diagnostics,
     Guide,
     Settings,
     Logs,
@@ -62,6 +69,7 @@ enum Message {
     SelectRegion(RegionOption),
     BrowseLauncher,
     ToggleAutoFollow(bool),
+    ToggleAutoStop(bool),
     ToggleOopz(bool),
     StartClicked { open_launcher: bool },
     StopClicked,
@@ -78,6 +86,18 @@ enum Message {
     ShowDisclaimerModal,
     AcceptDisclaimer,
     DeclineDisclaimer,
+    ManualErrorInputChanged(String),
+    AnalyzeManualError,
+    ClearManualError,
+    DismissDiagBanner,
+    RunQuickFix(QuickFix),
+    PingAllServers,
+    ServerPingsLoaded(Vec<ServerPingResult>),
+    ApplyPingRegion(&'static str),
+    CopySupportReport,
+    CancelAutoStop,
+    StopNowFromGuard,
+    CountdownTick,
     SettingsFieldChanged(usize, String),
     SettingsPickFile(usize),
     SettingsPickFolder(usize),
@@ -105,15 +125,26 @@ struct App {
 
     mode: AccelMode,
     auto_follow_server: bool,
+    auto_stop_on_exit: bool,
     with_oopz: bool,
     busy: bool,
     refreshing: bool,
 
     status: StatusSnapshot,
+    prev_ow_running: bool,
+    auto_stop_countdown: Option<u32>,
+    exit_remind_only: bool,
     last_seen_launcher_server: Option<String>,
     pending_auto_switch_region: Option<String>,
     last_auto_switch_target: Option<String>,
     auto_switch_wait_logged: bool,
+
+    diag_items: Vec<DiagItem>,
+    telemetry: TelemetryReport,
+    manual_error_input: String,
+    dismissed_diag_fp: Option<String>,
+    server_pings: Vec<ServerPingResult>,
+    pinging_servers: bool,
 
     logs: Vec<String>,
     toast: Option<(String, bool)>,
@@ -211,10 +242,21 @@ impl App {
 
         let args: Vec<String> = std::env::args().collect();
         let force_disclaimer = args.iter().any(|a| a == "--show-disclaimer");
-        let start_about = args
+        let start_tab = args
             .windows(2)
-            .any(|w| w[0] == "--tab" && w[1].eq_ignore_ascii_case("about"));
+            .find(|w| w[0] == "--tab")
+            .map(|w| w[1].to_ascii_lowercase());
+        let initial_tab = match start_tab.as_deref() {
+            Some("about") => NavTab::About,
+            Some("diag") | Some("diagnostics") => NavTab::Diagnostics,
+            Some("guide") => NavTab::Guide,
+            Some("settings") => NavTab::Settings,
+            Some("logs") => NavTab::Logs,
+            _ => NavTab::Dashboard,
+        };
         let show_disclaimer = force_disclaimer || !cfg.disclaimer_accepted;
+        let auto_stop_on_exit = cfg.auto_stop_on_exit;
+        let (diag_items, telemetry) = analyze_diagnostics(&initial_status, &logs, "");
 
         let (worker_tx, worker_rx) = mpsc::channel();
         let mut app = Self {
@@ -224,11 +266,7 @@ impl App {
             accel_script,
             uu_cli,
             join_logs,
-            tab: if start_about {
-                NavTab::About
-            } else {
-                NavTab::Dashboard
-            },
+            tab: initial_tab,
             launchers,
             selected_launcher,
             selected_region,
@@ -238,14 +276,24 @@ impl App {
                 AccelMode::Direct
             },
             auto_follow_server: true,
+            auto_stop_on_exit,
             with_oopz: false,
             busy: false,
             refreshing: false,
             status: initial_status,
+            prev_ow_running: false,
+            auto_stop_countdown: None,
+            exit_remind_only: false,
             last_seen_launcher_server: None,
             pending_auto_switch_region: None,
             last_auto_switch_target: None,
             auto_switch_wait_logged: false,
+            diag_items,
+            telemetry,
+            manual_error_input: String::new(),
+            dismissed_diag_fp: None,
+            server_pings: Vec::new(),
+            pinging_servers: false,
             logs,
             toast: None,
             modal: None,
@@ -254,8 +302,11 @@ impl App {
             worker_tx,
             worker_rx,
         };
-        let task = app.trigger_refresh();
-        (app, task)
+        let mut tasks = vec![app.trigger_refresh()];
+        if initial_tab == NavTab::Diagnostics {
+            tasks.push(app.trigger_server_pings());
+        }
+        (app, Task::batch(tasks))
     }
 
     fn title(&self) -> String {
@@ -271,14 +322,37 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let poll = iced::time::every(Duration::from_secs(4)).map(|_| Message::PollTick);
+        let mut subs = vec![iced::time::every(Duration::from_secs(4)).map(|_| Message::PollTick)];
         if self.busy {
-            let drain =
-                iced::time::every(Duration::from_millis(65)).map(|_| Message::DrainWorkerTick);
-            Subscription::batch([poll, drain])
-        } else {
-            poll
+            subs.push(
+                iced::time::every(Duration::from_millis(65)).map(|_| Message::DrainWorkerTick),
+            );
         }
+        if self.auto_stop_countdown.is_some() {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::CountdownTick));
+        }
+        Subscription::batch(subs)
+    }
+
+    fn refresh_diagnostics(&mut self) {
+        let (items, telem) =
+            analyze_diagnostics(&self.status, &self.logs, &self.manual_error_input);
+        self.diag_items = items;
+        self.telemetry = telem;
+    }
+
+    fn trigger_server_pings(&mut self) -> Task<Message> {
+        if self.pinging_servers {
+            return Task::none();
+        }
+        self.pinging_servers = true;
+        Task::perform(
+            async move {
+                let handle = std::thread::spawn(ping_all_servers_concurrent);
+                handle.join().unwrap_or_default()
+            },
+            Message::ServerPingsLoaded,
+        )
     }
 
     fn log(&mut self, msg: impl AsRef<str>) {
@@ -495,6 +569,11 @@ impl App {
                 self.tab = tab;
                 if tab == NavTab::Settings {
                     self.draft_cfg = self.cfg.clone();
+                } else if tab == NavTab::Diagnostics {
+                    self.refresh_diagnostics();
+                    if self.server_pings.is_empty() && !self.pinging_servers {
+                        return self.trigger_server_pings();
+                    }
                 }
                 Task::none()
             }
@@ -549,6 +628,19 @@ impl App {
                 } else {
                     self.pending_auto_switch_region = None;
                     self.log("[自动换服] 已关闭：将完全按你手动选择的区服加速。");
+                }
+                Task::none()
+            }
+            Message::ToggleAutoStop(v) => {
+                self.auto_stop_on_exit = v;
+                self.cfg.auto_stop_on_exit = v;
+                self.draft_cfg.auto_stop_on_exit = v;
+                let _ = self.cfg.save(&self.root);
+                if !v {
+                    self.auto_stop_countdown = None;
+                    self.log("[退游守卫] 已关闭 60 秒自动停止：退游后仅做文字提醒，不自动断加速。");
+                } else {
+                    self.log("[退游守卫] 已开启：检测到 Overwatch.exe 退出后 60 秒自动停止加速并暂停雷神计时。");
                 }
                 Task::none()
             }
@@ -711,6 +803,121 @@ impl App {
             Message::DeclineDisclaimer => {
                 std::process::exit(0);
             }
+            Message::ManualErrorInputChanged(v) => {
+                self.manual_error_input = v;
+                Task::none()
+            }
+            Message::AnalyzeManualError => {
+                self.refresh_diagnostics();
+                self.toast = Some(("✓ 已按最新日志与输入内容完成中文诊断".into(), true));
+                Task::none()
+            }
+            Message::ClearManualError => {
+                self.manual_error_input.clear();
+                self.refresh_diagnostics();
+                Task::none()
+            }
+            Message::DismissDiagBanner => {
+                self.dismissed_diag_fp = Some(self.telemetry.report_fingerprint.clone());
+                Task::none()
+            }
+            Message::RunQuickFix(fix) => match fix {
+                QuickFix::None => Task::none(),
+                QuickFix::FixTankRegion => {
+                    let t = self.update(Message::FixTankRegion);
+                    self.refresh_diagnostics();
+                    t
+                }
+                QuickFix::KillStaleOverwatch => {
+                    match kill_stale_overwatch_processes() {
+                        Ok(msg) => {
+                            self.log(format!("[环境急救] {}", msg));
+                            self.toast = Some((format!("✓ {}", msg), true));
+                        }
+                        Err(e) => {
+                            self.toast = Some((format!("清理失败：{}", e), false));
+                        }
+                    }
+                    self.trigger_refresh()
+                }
+                QuickFix::StopAccel => self.update(Message::StopClicked),
+                QuickFix::OpenSettings => self.update(Message::SwitchTab(NavTab::Settings)),
+                QuickFix::SwitchToLeigod => {
+                    self.mode = AccelMode::Leigod;
+                    self.tab = NavTab::Dashboard;
+                    self.toast = Some(("已切换至「雷神加速 (TCP+UDP)」，点击启动即可".into(), true));
+                    Task::none()
+                }
+                QuickFix::RunServerPing => {
+                    self.tab = NavTab::Diagnostics;
+                    self.trigger_server_pings()
+                }
+            },
+            Message::PingAllServers => self.trigger_server_pings(),
+            Message::ServerPingsLoaded(results) => {
+                self.pinging_servers = false;
+                let fastest = results
+                    .iter()
+                    .filter_map(|r| r.ms.map(|m| (m, r.name)))
+                    .min_by_key(|(m, _)| *m);
+                if let Some((ms, name)) = fastest {
+                    self.log(format!(
+                        "[全服测速] 完成 7 服并发测速，当前最低延迟：{} ({} ms)",
+                        name, ms
+                    ));
+                    self.toast = Some((format!("✓ 测速完成 · 当前最快：{} ({} ms)", name, ms), true));
+                } else {
+                    self.toast = Some(("测速完成：所有社区服均超时，请检查网络连接".into(), false));
+                }
+                self.server_pings = results;
+                Task::none()
+            }
+            Message::ApplyPingRegion(reg_key) => {
+                self.selected_region = region_by_key(reg_key);
+                self.tab = NavTab::Dashboard;
+                self.toast = Some((
+                    format!("已将目标区服切换为「{}」", self.selected_region.label),
+                    true,
+                ));
+                Task::none()
+            }
+            Message::CopySupportReport => {
+                self.refresh_diagnostics();
+                let report = build_sanitized_support_report(
+                    &self.status,
+                    &self.diag_items,
+                    &self.telemetry,
+                    &self.server_pings,
+                    &self.logs,
+                );
+                set_clipboard_text(&report);
+                self.toast = Some(("✓ 已复制脱敏诊断报告（已自动抹去用户名与凭据），可直接粘贴求助".into(), true));
+                Task::none()
+            }
+            Message::CancelAutoStop => {
+                self.auto_stop_countdown = None;
+                self.exit_remind_only = false;
+                self.log("[退游守卫] 已取消自动停止，继续保持当前加速。");
+                Task::none()
+            }
+            Message::StopNowFromGuard => {
+                self.auto_stop_countdown = None;
+                self.exit_remind_only = false;
+                self.update(Message::StopClicked)
+            }
+            Message::CountdownTick => {
+                if let Some(secs) = self.auto_stop_countdown {
+                    if secs <= 1 {
+                        self.auto_stop_countdown = None;
+                        self.exit_remind_only = false;
+                        self.log("[退游守卫] 60 秒倒计时结束，自动停止加速并暂停雷神计时...");
+                        return self.update(Message::StopClicked);
+                    } else {
+                        self.auto_stop_countdown = Some(secs - 1);
+                    }
+                }
+                Task::none()
+            }
             Message::SettingsFieldChanged(idx, val) => {
                 match idx {
                     0 => self.draft_cfg.launcher_path = val,
@@ -759,6 +966,7 @@ impl App {
                     node_path: self.draft_cfg.node_path.trim().to_string(),
                     oopz_proxy_port: self.draft_cfg.oopz_proxy_port.trim().to_string(),
                     disclaimer_accepted: self.cfg.disclaimer_accepted,
+                    auto_stop_on_exit: self.cfg.auto_stop_on_exit,
                 };
                 match cleaned.save(&self.root) {
                     Ok(()) => {
@@ -779,6 +987,7 @@ impl App {
             Message::SettingsResetAuto => {
                 self.draft_cfg = UserConfig {
                     disclaimer_accepted: self.cfg.disclaimer_accepted,
+                    auto_stop_on_exit: self.cfg.auto_stop_on_exit,
                     ..UserConfig::default()
                 };
                 self.toast = Some(("已清空所有路径，点击「保存并刷新」即可恢复全自动检测".into(), true));
@@ -848,6 +1057,7 @@ impl App {
                     }
                 }
                 if need_refresh {
+                    self.refresh_diagnostics();
                     self.trigger_refresh()
                 } else {
                     Task::none()
@@ -859,7 +1069,29 @@ impl App {
                 let new_srv = snap.launcher_server.clone();
                 let detected = snap.detected_region.clone();
                 let accel_live = snap.mihomo_tun_up;
+                let now_ow_running = snap.ow_pid.is_some();
+
+                // Auto-Pause Guard: detect Overwatch.exe transition from running -> exited while accel is active
+                if self.prev_ow_running && !now_ow_running && accel_live && self.status.accel_available && !self.busy {
+                    if self.auto_stop_on_exit && self.status.admin {
+                        self.auto_stop_countdown = Some(60);
+                        self.exit_remind_only = false;
+                        self.log("[退游守卫] 检测到 Overwatch.exe 已关闭，60 秒后将自动停止加速并暂停雷神计时（可随时取消）。");
+                    } else {
+                        self.exit_remind_only = true;
+                        self.log("[退游提醒] 检测到游戏已关闭，加速仍在运行，玩完记得点「停止并暂停计时」。");
+                    }
+                } else if now_ow_running || !accel_live {
+                    if self.auto_stop_countdown.is_some() && now_ow_running {
+                        self.log("[退游守卫] 检测到游戏重新启动，已自动取消停止倒计时。");
+                    }
+                    self.auto_stop_countdown = None;
+                    self.exit_remind_only = false;
+                }
+                self.prev_ow_running = now_ow_running;
+
                 self.status = snap;
+                self.refresh_diagnostics();
 
                 if new_srv != prev_srv {
                     self.last_seen_launcher_server = new_srv.clone();
@@ -940,6 +1172,7 @@ impl App {
         let sidebar = self.view_sidebar();
         let page: Element<'_, Message> = match self.tab {
             NavTab::Dashboard => self.view_dashboard(),
+            NavTab::Diagnostics => self.view_diagnostics(),
             NavTab::Guide => self.view_guide(),
             NavTab::Settings => self.view_settings(),
             NavTab::Logs => self.view_logs(),
@@ -1077,8 +1310,20 @@ impl App {
             Some(self.logs.len().to_string())
         };
 
+        let issue_cnt = self
+            .diag_items
+            .iter()
+            .filter(|d| d.severity != DiagSeverity::Healthy)
+            .count();
+        let diag_badge = if issue_cnt > 0 {
+            Some(format!("{} 异常", issue_cnt))
+        } else {
+            Some("正常".into())
+        };
+
         let nav_list = column![
             nav_item(NavTab::Dashboard, icons::ZAP, "加速与启动", None),
+            nav_item(NavTab::Diagnostics, icons::RADAR, "诊断与测速", diag_badge),
             nav_item(NavTab::Guide, icons::COMPASS, "新手与区服", Some("7 服".into())),
             nav_item(NavTab::Settings, icons::SLIDERS, "路径与环境", None),
             nav_item(NavTab::Logs, icons::TERMINAL, "运行日志", log_count),
@@ -1371,25 +1616,68 @@ impl App {
             (Some(s), None) => format!("启动器当前目标：{}（自定义服 · 按下方所选区服加速）", s),
             _ => "未检测到启动器历史选服，可直接在下方选择目标区服".to_string(),
         };
-        let telemetry_bar = container(
-            row![
-                icons::svg_icon(icons::GLOBE, 15.0, theme::CYAN),
-                text(srv_text).size(12).color(theme::TEXT_PRIMARY),
-                space::horizontal(),
-                if self.busy {
-                    text("执行中...").size(11).color(theme::AMBER_HI)
-                } else if self.refreshing {
-                    text("刷新中...").size(11).color(theme::TEXT_MUTED)
-                } else {
-                    text("每 4s 自动同步").size(11).color(theme::TEXT_MUTED)
-                },
-            ]
-            .spacing(8)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 12])
-        .style(theme::banner_style);
+        let mut tele_row = row![
+            icons::svg_icon(icons::GLOBE, 15.0, theme::CYAN),
+            text(srv_text).size(12).color(theme::TEXT_PRIMARY),
+            space::horizontal(),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+        if let Some(best_ms) = self.telemetry.best_ms {
+            let loss = self.telemetry.max_loss_pct;
+            let (p_col, p_bg, p_bd) = if loss == 0 && best_ms < 75.0 {
+                (
+                    theme::GREEN_SOFT,
+                    theme::GREEN_BG,
+                    Color::from_rgba(0.133, 0.773, 0.369, 0.40),
+                )
+            } else if loss <= 3 && best_ms < 160.0 {
+                (
+                    theme::CYAN,
+                    theme::CYAN_BG,
+                    Color::from_rgba(0.220, 0.741, 0.973, 0.40),
+                )
+            } else {
+                (
+                    theme::AMBER_HI,
+                    theme::AMBER_BG,
+                    Color::from_rgba(0.976, 0.620, 0.102, 0.45),
+                )
+            };
+            tele_row = tele_row.push(
+                button(
+                    text(format!("最近对局 {:.0}ms · {}%丢包", best_ms, loss))
+                        .size(11)
+                        .color(p_col),
+                )
+                .padding([2, 8])
+                .style(move |_t, _s| button::Style {
+                    background: Some(p_bg.into()),
+                    text_color: p_col,
+                    border: iced::Border {
+                        color: p_bd,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(Message::SwitchTab(NavTab::Diagnostics)),
+            );
+        }
+
+        tele_row = tele_row.push(if self.busy {
+            text("执行中...").size(11).color(theme::AMBER_HI)
+        } else if self.refreshing {
+            text("刷新中...").size(11).color(theme::TEXT_MUTED)
+        } else {
+            text("4s 自动同步").size(11).color(theme::TEXT_MUTED)
+        });
+
+        let telemetry_bar = container(tele_row)
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(theme::banner_style);
 
         // 3. 3-Column Mode Selector Cards
         let mode_card = |m: AccelMode,
@@ -1539,6 +1827,14 @@ impl App {
                         .spacing(8)
                         .style(theme::toggler_style(theme::GREEN))
                         .on_toggle(Message::ToggleAutoFollow),
+                    space::horizontal(),
+                    toggler(self.auto_stop_on_exit)
+                        .label("退游 60s 自动停雷神")
+                        .text_size(12)
+                        .size(18)
+                        .spacing(8)
+                        .style(theme::toggler_style(theme::AMBER))
+                        .on_toggle(Message::ToggleAutoStop),
                     space::horizontal(),
                     toggler(self.with_oopz)
                         .label(oopz_lbl)
@@ -1729,9 +2025,123 @@ impl App {
         .padding([10, 12])
         .style(theme::terminal_style);
 
-        let mut root_col = column![cards_row, telemetry_bar, mode_row, config_card, action_row]
+        let mut root_col = column![cards_row, telemetry_bar]
             .spacing(10)
             .height(Length::Fill);
+
+        // Conditional Auto-Stop Guard Countdown / Reminder Banner
+        if let Some(secs) = self.auto_stop_countdown {
+            let guard_bar = container(
+                row![
+                    icons::svg_icon(icons::CLOCK, 16.0, theme::AMBER_HI),
+                    text(format!(
+                        "退游守卫：检测到游戏已退出，将于 {} 秒后自动停止加速并暂停雷神计时",
+                        secs
+                    ))
+                    .size(12)
+                    .color(theme::AMBER_HI)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..FONT_UI
+                    }),
+                    space::horizontal(),
+                    button(text("立即停止").size(11))
+                        .padding([4, 10])
+                        .style(theme::danger_button_style)
+                        .on_press(Message::StopNowFromGuard),
+                    button(text("取消（还要打）").size(11))
+                        .padding([4, 10])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::CancelAutoStop),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 12])
+            .style(theme::alert_banner_style(false));
+            root_col = root_col.push(guard_bar);
+        } else if self.exit_remind_only {
+            let remind_bar = container(
+                row![
+                    icons::svg_icon(icons::CLOCK, 15.0, theme::AMBER_HI),
+                    text("检测到游戏已关闭，加速仍在运行；不玩了请记得停止并暂停雷神计时。")
+                        .size(12)
+                        .color(theme::AMBER_HI),
+                    space::horizontal(),
+                    button(text("停止并暂停").size(11))
+                        .padding([4, 10])
+                        .style(theme::danger_button_style)
+                        .on_press(Message::StopNowFromGuard),
+                    button(text("知道了").size(11))
+                        .padding([4, 8])
+                        .style(theme::subtle_chip_button_style)
+                        .on_press(Message::CancelAutoStop),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 12])
+            .style(theme::alert_banner_style(false));
+            root_col = root_col.push(remind_bar);
+        }
+
+        // Conditional Smart Chinese Diagnostic Alert Banner (auto-surfaces top real Error/Warning)
+        let show_diag_banner = self.dismissed_diag_fp.as_deref()
+            != Some(self.telemetry.report_fingerprint.as_str());
+        if show_diag_banner {
+            if let Some(top_err) = self
+                .diag_items
+                .iter()
+                .find(|d| d.severity != DiagSeverity::Healthy)
+            {
+                let is_err = top_err.severity == DiagSeverity::Error;
+                let col = if is_err { theme::RED_SOFT } else { theme::AMBER_HI };
+                let mut bar_row = row![
+                    icons::svg_icon(icons::ALERT, 15.0, col),
+                    text(format!("【智能诊断】{} — {}", top_err.code, top_err.title))
+                        .size(12)
+                        .color(col)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    space::horizontal(),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center);
+                if top_err.fix != QuickFix::None {
+                    bar_row = bar_row.push(
+                        button(text(top_err.fix.label()).size(11))
+                            .padding([4, 10])
+                            .style(theme::amber_outline_button_style)
+                            .on_press(Message::RunQuickFix(top_err.fix)),
+                    );
+                }
+                bar_row = bar_row
+                    .push(
+                        button(text("查看解析").size(11))
+                            .padding([4, 9])
+                            .style(theme::secondary_button_style)
+                            .on_press(Message::SwitchTab(NavTab::Diagnostics)),
+                    )
+                    .push(
+                        button(text("忽略").size(11))
+                            .padding([4, 7])
+                            .style(theme::subtle_chip_button_style)
+                            .on_press(Message::DismissDiagBanner),
+                    );
+                root_col = root_col.push(
+                    container(bar_row)
+                        .width(Length::Fill)
+                        .padding([7, 12])
+                        .style(theme::alert_banner_style(is_err)),
+                );
+            }
+        }
+
+        root_col = root_col.push(mode_row).push(config_card).push(action_row);
         if let Some((ref t_msg, ok)) = self.toast {
             root_col = root_col.push(
                 container(
@@ -1752,6 +2162,416 @@ impl App {
             );
         }
         root_col.push(mini_console).into()
+    }
+
+    fn view_diagnostics(&self) -> Element<'_, Message> {
+        let mut btn_ping = button(
+            row![
+                icons::svg_icon(
+                    icons::RADAR,
+                    14.0,
+                    if self.pinging_servers {
+                        theme::TEXT_MUTED
+                    } else {
+                        theme::BG_CANVAS
+                    }
+                ),
+                text(if self.pinging_servers {
+                    "正在并发测速..."
+                } else {
+                    "一键全服测速"
+                })
+                .size(12)
+                .font(Font {
+                    weight: iced::font::Weight::Bold,
+                    ..FONT_UI
+                }),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .padding([8, 14])
+        .style(theme::hero_button_style);
+        if !self.pinging_servers {
+            btn_ping = btn_ping.on_press(Message::PingAllServers);
+        }
+
+        let header = row![
+            column![
+                text("智能中文报错诊断 & 实时网络雷达")
+                    .size(18)
+                    .font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                text("自动读取 OpenWatch 启动器报告、对局 8 路探针与加速桥日志，支持粘贴报错中文解读")
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            btn_ping,
+            button(
+                row![
+                    icons::svg_icon(icons::COPY, 12.0, theme::AMBER_HI),
+                    text("复制脱敏报告").size(12),
+                ]
+                .spacing(5)
+                .align_y(Vertical::Center),
+            )
+            .padding([8, 13])
+            .style(theme::amber_outline_button_style)
+            .on_press(Message::CopySupportReport),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+
+        // Section 1: All-Server Concurrent Latency Radar
+        let fastest_ms = self.server_pings.iter().filter_map(|p| p.ms).min();
+        let mut ping_col = column![row![
+            icons::svg_icon(icons::RADAR, 15.0, theme::CYAN),
+            text("一、全区服实时延迟雷达（7 服并发直连/经当前路由测速）")
+                .size(13)
+                .color(theme::TEXT_PRIMARY)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..FONT_UI
+                }),
+            space::horizontal(),
+            if self.pinging_servers {
+                text("测速中（约 2 秒）...").size(11).color(theme::AMBER_HI)
+            } else if !self.server_pings.is_empty() {
+                text("点右侧可直接切换目标区服").size(11).color(theme::TEXT_MUTED)
+            } else {
+                text("尚未测速").size(11).color(theme::TEXT_MUTED)
+            },
+        ]
+        .spacing(7)
+        .align_y(Vertical::Center)]
+        .spacing(7);
+
+        if self.server_pings.is_empty() {
+            ping_col = ping_col.push(
+                text("点击右上角「一键全服测速」，2 秒内并发探测国服上海、国服济南、新加坡、美西、美东、欧服和大洋洲延迟。")
+                    .size(12)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        } else {
+            for p in &self.server_pings {
+                let (ms_txt, bar_col, fill_w) = match p.ms {
+                    Some(m) => {
+                        let col = if m < 55 {
+                            theme::GREEN_SOFT
+                        } else if m < 130 {
+                            theme::CYAN
+                        } else if m < 220 {
+                            theme::AMBER_HI
+                        } else {
+                            theme::RED_SOFT
+                        };
+                        // Map 0..320ms onto 18..150px visual bar
+                        let w = (150.0 - (m.min(300) as f32 / 300.0) * 126.0).clamp(18.0, 150.0);
+                        (format!("{} ms", m), col, w)
+                    }
+                    None => ("超时/离线".to_string(), theme::RED_SOFT, 10.0),
+                };
+                let is_best = p.ms.is_some() && p.ms == fastest_ms;
+
+                let bar = container(
+                    container(space::horizontal())
+                        .width(Length::Fixed(fill_w))
+                        .height(Length::Fixed(7.0))
+                        .style(theme::bar_fill_style(bar_col)),
+                )
+                .width(Length::Fixed(150.0))
+                .height(Length::Fixed(7.0))
+                .style(theme::bar_track_style);
+
+                let mut left_info = row![
+                    container(
+                        text(p.tag)
+                            .size(10)
+                            .font(FONT_MONO)
+                            .color(theme::CYAN)
+                    )
+                    .width(Length::Fixed(48.0))
+                    .align_x(Horizontal::Center)
+                    .padding([2, 0])
+                    .style(theme::badge_style(
+                        theme::CYAN_BG,
+                        Color::from_rgba(0.220, 0.741, 0.973, 0.35),
+                    )),
+                    text(p.name).size(12.5).color(theme::TEXT_PRIMARY),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center);
+                if is_best {
+                    left_info = left_info.push(
+                        container(text("最快推荐").size(10).color(theme::GREEN_SOFT))
+                            .padding([2, 6])
+                            .style(theme::badge_style(
+                                theme::GREEN_BG,
+                                Color::from_rgba(0.133, 0.773, 0.369, 0.45),
+                            )),
+                    );
+                }
+
+                ping_col = ping_col.push(
+                    row![
+                        left_info.width(Length::FillPortion(5)),
+                        text(p.addr)
+                            .size(11)
+                            .font(FONT_MONO)
+                            .color(theme::TEXT_MUTED)
+                            .width(Length::FillPortion(4)),
+                        bar,
+                        text(ms_txt)
+                            .size(12)
+                            .font(FONT_MONO)
+                            .color(bar_col)
+                            .align_x(Horizontal::Right)
+                            .width(Length::Fixed(68.0)),
+                        button(text("选用此区").size(11))
+                            .padding([4, 9])
+                            .style(theme::secondary_button_style)
+                            .on_press(Message::ApplyPingRegion(p.region_key)),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                );
+            }
+        }
+        let ping_card = container(ping_col)
+            .width(Length::Fill)
+            .padding([12, 14])
+            .style(theme::card_style);
+
+        // Section 2: Recent Match 8-Route Telemetry (from openwatch-join.log & last-login-report.txt)
+        let mut telem_col = column![row![
+            icons::svg_icon(icons::ACTIVITY, 15.0, theme::GREEN_SOFT),
+            text("二、最近对局 8 路探针质量 & 启动器报告遥测")
+                .size(13)
+                .color(theme::TEXT_PRIMARY)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..FONT_UI
+                }),
+            space::horizontal(),
+            if let Some(ref addr) = self.telemetry.target_addr {
+                text(format!("对局目标 {}", addr))
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(theme::CYAN)
+            } else {
+                text("暂无对局日志").size(11).color(theme::TEXT_MUTED)
+            },
+        ]
+        .spacing(7)
+        .align_y(Vertical::Center)]
+        .spacing(8);
+
+        if let Some(ref res) = self.telemetry.last_login_result {
+            telem_col = telem_col.push(
+                text(format!(
+                    "最近登录报告：{}  （时间：{}）",
+                    res,
+                    self.telemetry.last_login_start.as_deref().unwrap_or("未知")
+                ))
+                .size(12)
+                .color(theme::TEXT_SECONDARY),
+            );
+        }
+        if !self.telemetry.routes.is_empty() {
+            let mut r_row = row![].spacing(6);
+            for (idx, r) in self.telemetry.routes.iter().take(8).enumerate() {
+                let col = if r.loss_pct == 0 && r.ms < 75.0 {
+                    theme::GREEN_SOFT
+                } else if r.loss_pct <= 3 {
+                    theme::CYAN
+                } else {
+                    theme::AMBER_HI
+                };
+                r_row = r_row.push(
+                    container(
+                        text(format!("R{} {:.0}ms/{}%", idx + 1, r.ms, r.loss_pct))
+                            .size(10.5)
+                            .font(FONT_MONO)
+                            .color(col),
+                    )
+                    .padding([3, 7])
+                    .style(theme::badge_style(
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.04),
+                        Color { a: 0.45, ..col },
+                    )),
+                );
+            }
+            telem_col = telem_col.push(r_row);
+        }
+        if let Some(ref note) = self.telemetry.recent_loss_note {
+            telem_col = telem_col.push(
+                text(format!("对局路由波动记录：{}", note))
+                    .size(11.5)
+                    .color(theme::AMBER_HI),
+            );
+        }
+        let telem_card = container(telem_col)
+            .width(Length::Fill)
+            .padding([12, 14])
+            .style(theme::card_style);
+
+        // Section 3: Chinese Error Diagnostic Engine + Manual Paste Box
+        let manual_bar = container(
+            column![
+                text("三、智能中文报错分析（自动联动读取日志，也可手动粘贴任意报错代码）")
+                    .size(13)
+                    .color(theme::AMBER_HI)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..FONT_UI
+                    }),
+                row![
+                    text_input(
+                        "粘贴 OpenWatch 启动器或加速器报错原文（如 casc: / code 1 / signon / integrity / LEIGOD_...）",
+                        &self.manual_error_input
+                    )
+                    .on_input(Message::ManualErrorInputChanged)
+                    .on_submit(Message::AnalyzeManualError)
+                    .padding([8, 10])
+                    .size(12)
+                    .style(theme::text_input_style),
+                    button(text("立即分析").size(12).font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }))
+                    .padding([8, 14])
+                    .style(theme::hero_button_style)
+                    .on_press(Message::AnalyzeManualError),
+                    button(text("清空").size(12))
+                        .padding([8, 11])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::ClearManualError),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(theme::card_style);
+
+        let mut diag_list = column![].spacing(8);
+        for d in &self.diag_items {
+            let (accent, bg, bd) = match d.severity {
+                DiagSeverity::Error => (
+                    theme::RED_SOFT,
+                    theme::RED_BG,
+                    Color::from_rgba(0.957, 0.247, 0.369, 0.50),
+                ),
+                DiagSeverity::Warning => (
+                    theme::AMBER_HI,
+                    theme::AMBER_BG,
+                    Color::from_rgba(0.976, 0.620, 0.102, 0.50),
+                ),
+                DiagSeverity::Healthy => (
+                    theme::GREEN_SOFT,
+                    theme::GREEN_BG,
+                    Color::from_rgba(0.133, 0.773, 0.369, 0.45),
+                ),
+            };
+            let mut title_row = row![
+                container(text(&d.code).size(10.5).font(FONT_MONO).color(accent))
+                    .padding([2, 7])
+                    .style(theme::badge_style(bg, bd)),
+                text(&d.title).size(13.5).color(theme::TEXT_PRIMARY).font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..FONT_UI
+                }),
+                space::horizontal(),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center);
+            if d.fix != QuickFix::None {
+                title_row = title_row.push(
+                    button(text(d.fix.label()).size(11.5).font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }))
+                    .padding([6, 12])
+                    .style(theme::amber_outline_button_style)
+                    .on_press(Message::RunQuickFix(d.fix)),
+                );
+            }
+
+            let mut card_col = column![
+                title_row,
+                text(&d.summary).size(12).color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(6);
+            for (si, st) in d.steps.iter().enumerate() {
+                card_col = card_col.push(
+                    text(format!("  {}. {}", si + 1, st))
+                        .size(12)
+                        .color(theme::TEXT_PRIMARY),
+                );
+            }
+            if !d.raw_snippet.is_empty() {
+                card_col = card_col.push(
+                    container(
+                        text(format!("命中原文：{}", d.raw_snippet))
+                            .size(11)
+                            .font(FONT_MONO)
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(theme::terminal_style),
+                );
+            }
+
+            diag_list = diag_list.push(
+                container(card_col)
+                    .width(Length::Fill)
+                    .padding([11, 14])
+                    .style(theme::diag_card_style(bd)),
+            );
+        }
+
+        let mut content = column![header].spacing(12);
+        if let Some((ref t_msg, ok)) = self.toast {
+            content = content.push(
+                container(
+                    text(t_msg)
+                        .size(12)
+                        .color(if ok { theme::GREEN_SOFT } else { theme::AMBER_HI }),
+                )
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(theme::badge_style(
+                    if ok { theme::GREEN_BG } else { theme::AMBER_BG },
+                    if ok {
+                        Color::from_rgba(0.133, 0.773, 0.369, 0.45)
+                    } else {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                    },
+                )),
+            );
+        }
+        content = content
+            .push(ping_card)
+            .push(telem_card)
+            .push(manual_bar)
+            .push(diag_list);
+
+        scrollable(content.padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 0.0,
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     fn view_guide(&self) -> Element<'_, Message> {
@@ -2259,7 +3079,7 @@ impl App {
                                 weight: iced::font::Weight::Bold,
                                 ..FONT_UI
                             }),
-                        container(text("v2.1.0").size(11).color(theme::AMBER_HI))
+                        container(text("v2.2.0").size(11).color(theme::AMBER_HI))
                             .padding([2, 8])
                             .style(theme::badge_style(
                                 theme::AMBER_BG,
