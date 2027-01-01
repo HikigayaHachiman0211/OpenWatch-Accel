@@ -151,7 +151,7 @@ pub fn dot_style(col: Color) -> impl Fn(&Theme) -> container::Style {
 
 pub fn modal_backdrop_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.02, 0.03, 0.05, 0.76))),
+        background: Some(Background::Color(Color::from_rgba(0.015, 0.022, 0.04, 0.86))),
         ..Default::default()
     }
 }
@@ -162,15 +162,59 @@ pub fn modal_card_style(_theme: &Theme) -> container::Style {
         text_color: Some(TEXT_PRIMARY),
         border: Border {
             color: AMBER,
-            width: 1.2,
+            width: 1.5,
             radius: 14.0.into(),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.65),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 32.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.72),
+            offset: Vector::new(0.0, 14.0),
+            blur_radius: 36.0,
         },
         snap: true,
+    }
+}
+
+pub fn notice_banner_style(_theme: &Theme) -> container::Style {
+    let grad = gradient::Linear::new(Degrees(90.0))
+        .add_stop(0.0, Color::from_rgba(0.976, 0.620, 0.102, 0.16))
+        .add_stop(0.55, Color::from_rgba(0.976, 0.620, 0.102, 0.08))
+        .add_stop(1.0, Color::from_rgba(0.220, 0.741, 0.973, 0.11));
+    container::Style {
+        background: Some(Background::Gradient(grad.into())),
+        text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: Color::from_rgba(0.976, 0.620, 0.102, 0.42),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn disclaimer_body_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(BG_TERMINAL)),
+        text_color: Some(TEXT_PRIMARY),
+        border: Border {
+            color: Color::from_rgba(0.976, 0.620, 0.102, 0.35),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn disclaimer_accent_bar_style(_theme: &Theme) -> container::Style {
+    let grad = gradient::Linear::new(Degrees(90.0))
+        .add_stop(0.0, AMBER_HI)
+        .add_stop(1.0, AMBER_DEEP);
+    container::Style {
+        background: Some(Background::Gradient(grad.into())),
+        border: Border {
+            radius: 999.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 

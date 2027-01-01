@@ -28,13 +28,15 @@ jobs:
         with:
           workspaces: ow_launcher_ui
 
-      - name: Syntax check bridge scripts
+      - name: Syntax check & selftest bridge scripts
         run: |
           $failed = $false
           Get-ChildItem accelerator_adapt/tools -Filter *.mjs | ForEach-Object {
             node --check $_.FullName
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
+          node accelerator_adapt/tools/leigod_cloud_node.mjs --selftest
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
           $tokens = $null
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile(

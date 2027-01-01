@@ -144,6 +144,21 @@ pub fn open_path(path: &Path) {
     }
 }
 
+pub fn open_url(url: &str) {
+    let op = wide("open");
+    let target = wide(url);
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 pub fn set_clipboard_text(text: &str) {
     let data = wide(text);
     let byte_len = data.len() * 2;
@@ -338,8 +353,8 @@ pub struct UserConfig {
     pub leigod_path: String,
     pub uu_path: String,
     pub node_path: String,
-    pub netch_path: String,
     pub oopz_proxy_port: String,
+    pub disclaimer_accepted: bool,
 }
 
 impl UserConfig {
@@ -359,21 +374,22 @@ impl UserConfig {
             leigod_path: json_str_field(&text, "leigod_path").unwrap_or_default(),
             uu_path: json_str_field(&text, "uu_path").unwrap_or_default(),
             node_path: json_str_field(&text, "node_path").unwrap_or_default(),
-            netch_path: json_str_field(&text, "netch_path").unwrap_or_default(),
             oopz_proxy_port: json_str_field(&text, "oopz_proxy_port").unwrap_or_default(),
+            disclaimer_accepted: json_str_field(&text, "disclaimer_accepted")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         }
     }
 
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let json = format!(
-            "{{\n  \"launcher_path\": \"{}\",\n  \"game_path\": \"{}\",\n  \"leigod_path\": \"{}\",\n  \"uu_path\": \"{}\",\n  \"node_path\": \"{}\",\n  \"netch_path\": \"{}\",\n  \"oopz_proxy_port\": \"{}\"\n}}\n",
+            "{{\n  \"launcher_path\": \"{}\",\n  \"game_path\": \"{}\",\n  \"leigod_path\": \"{}\",\n  \"uu_path\": \"{}\",\n  \"node_path\": \"{}\",\n  \"oopz_proxy_port\": \"{}\",\n  \"disclaimer_accepted\": {}\n}}\n",
             json_escape(&self.launcher_path),
             json_escape(&self.game_path),
             json_escape(&self.leigod_path),
             json_escape(&self.uu_path),
             json_escape(&self.node_path),
-            json_escape(&self.netch_path),
             json_escape(&self.oopz_proxy_port),
+            if self.disclaimer_accepted { "true" } else { "false" },
         );
         std::fs::write(Self::config_file(root), json).map_err(|e| e.to_string())
     }
@@ -384,20 +400,6 @@ impl UserConfig {
             return None;
         }
         s.parse::<u16>().ok().filter(|&p| p > 0)
-    }
-
-    pub fn resolved_netch_root(&self, root: &Path) -> PathBuf {
-        let s = self.netch_path.trim().trim_matches('"');
-        if !s.is_empty() {
-            let p = PathBuf::from(s);
-            if p.is_file() {
-                if let Some(par) = p.parent() {
-                    return par.to_path_buf();
-                }
-            }
-            return p;
-        }
-        root.join("Netch")
     }
 
     pub fn append_ps_args(&self, args: &mut Vec<String>) {
@@ -421,11 +423,6 @@ impl UserConfig {
             args.push("-GameExe".into());
             args.push(gm.into());
         }
-        let nt = self.netch_path.trim();
-        if !nt.is_empty() {
-            args.push("-NetchRoot".into());
-            args.push(nt.into());
-        }
     }
 }
 
@@ -441,8 +438,6 @@ pub struct StatusSnapshot {
     pub uu_running: bool,
     pub uu_installed: bool,
     pub uu_active_game: Option<String>,
-    pub netch_pid: Option<u32>,
-    pub netch_exists: bool,
     pub oopz_proxy_port: Option<u16>,
     pub bnet_running: bool,
     pub clash_tun_up: bool,
@@ -453,7 +448,6 @@ pub struct StatusSnapshot {
     pub launch_args: Option<String>,
     pub active_provider: Option<String>,
     pub active_region: Option<String>,
-    pub active_frontend: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -870,14 +864,12 @@ pub fn detect_oopz_proxy_port(override_port: Option<u16>) -> Option<u16> {
 pub fn collect_status(root: &Path, uu_cli: &Path, cfg: &UserConfig) -> StatusSnapshot {
     let mut s = StatusSnapshot::default();
     let accel_root = root.join("accelerator_adapt");
-    let netch_root = cfg.resolved_netch_root(root);
     s.admin = is_elevated();
     s.accel_available = accel_root.join(r"scripts\OpenWatchAccel.ps1").exists();
     s.mihomo_exists = accel_root.join(r"bin\mihomo.exe").exists();
     s.node_exists = detect_node_exe(&accel_root, &cfg.node_path).is_some();
     s.leigod_log_found = detect_leigod_log_dir(&cfg.leigod_path).is_some();
     s.uu_installed = detect_uu_dir(&cfg.uu_path).is_some();
-    s.netch_exists = netch_root.join("Netch.App.exe").exists();
     s.oopz_proxy_port = detect_oopz_proxy_port(cfg.parsed_oopz_port());
     let (srv, gp, la) = read_player_client_settings();
     s.detected_region = srv
@@ -887,20 +879,18 @@ pub fn collect_status(root: &Path, uu_cli: &Path, cfg: &UserConfig) -> StatusSna
     s.launcher_server = srv;
     s.game_path = gp;
     s.launch_args = la;
-    let (ap, ar, af) = read_active_accel_state(root);
+    let (ap, ar, _af) = read_active_accel_state(root);
     s.active_provider = ap;
     s.active_region = ar;
-    s.active_frontend = af;
 
     let probe = r#"
 $lg = @(Get-Process -Name leigod,leishenSdk -ErrorAction SilentlyContinue).Count -gt 0
 $uu = @(Get-Process -Name uu,uu_service -ErrorAction SilentlyContinue).Count -gt 0
-$np = Get-Process -Name 'Netch.App','Netch' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id
 $bn = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'Battle.net' }).Count -gt 0
 $ct = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -match 'Meta' }).Count -gt 0
 $mt = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.Name -eq 'OWAccel' }).Count -gt 0
 $ow = Get-Process -Name Overwatch -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id
-"lg=$lg;uu=$uu;np=$np;bn=$bn;ct=$ct;mt=$mt;ow=$ow"
+"lg=$lg;uu=$uu;bn=$bn;ct=$ct;mt=$mt;ow=$ow"
 "#;
     if let Ok(out) = run_ps_capture(probe) {
         let line = out.lines().rev().find(|l| l.contains("lg=")).unwrap_or("");
@@ -909,7 +899,6 @@ $ow = Get-Process -Name Overwatch -ErrorAction SilentlyContinue | Select-Object 
                 match k {
                     "lg" => s.leigod_running = v.eq_ignore_ascii_case("True"),
                     "uu" => s.uu_running = v.eq_ignore_ascii_case("True"),
-                    "np" => s.netch_pid = v.parse().ok(),
                     "bn" => s.bnet_running = v.eq_ignore_ascii_case("True"),
                     "ct" => s.clash_tun_up = v.eq_ignore_ascii_case("True"),
                     "mt" => s.mihomo_tun_up = v.eq_ignore_ascii_case("True"),

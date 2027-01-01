@@ -6,10 +6,11 @@ mod theme;
 
 use backend::{
     apply_tank_region_fix, collect_status, detect_leigod_log_dir, detect_node_exe, detect_uu_dir,
-    discover_launchers, is_elevated, join_log_root, local_hms, open_path, read_player_client_settings,
-    region_by_key, region_short_name, relaunch_as_admin, set_clipboard_text, spawn_accel_worker,
-    spawn_standalone_doctor_worker, workspace_root, AccelMode, LauncherOption, RegionOption,
-    StatusSnapshot, UserConfig, WorkerEvent, GUIDE_SERVERS, REGIONS,
+    discover_launchers, is_elevated, join_log_root, local_hms, open_path, open_url,
+    read_player_client_settings, region_by_key, region_short_name, relaunch_as_admin,
+    set_clipboard_text, spawn_accel_worker, spawn_standalone_doctor_worker, workspace_root,
+    AccelMode, LauncherOption, RegionOption, StatusSnapshot, UserConfig, WorkerEvent,
+    GUIDE_SERVERS, REGIONS,
 };
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
@@ -24,12 +25,20 @@ use std::time::Duration;
 const FONT_UI: Font = Font::with_name("Microsoft YaHei UI");
 const FONT_MONO: Font = Font::with_name("Consolas");
 
+const DISCLAIMER_TEXT: &str = "请仅将本项目用于个人学习、网络技术研究等合法用途，勿用于商业盈利、破坏网络秩序或违反你所在地法律法规及服务条款的场景。本项目按“现状”提供，不附带任何明示或暗示的担保；下载、使用或分发本项目及其衍生内容所产生的一切风险与后果均由使用者自行承担。继续阅读或使用即表示你已理解并接受以上说明。";
+const OPENSOURCE_NOTICE: &str = "本项目为开源免费项目，仅供学习、技术研究与交流使用";
+const GITHUB_USER: &str = "HikigayaHachiman0211";
+const GITHUB_PROFILE_URL: &str = "https://github.com/HikigayaHachiman0211";
+const GITHUB_REPO_NAME: &str = "OpenWatch-Accel";
+const GITHUB_REPO_URL: &str = "https://github.com/HikigayaHachiman0211/OpenWatch-Accel";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Dashboard,
     Guide,
     Settings,
     Logs,
+    About,
 }
 
 #[derive(Debug, Clone)]
@@ -52,7 +61,6 @@ enum Message {
     SelectLauncher(LauncherOption),
     SelectRegion(RegionOption),
     BrowseLauncher,
-    ToggleMihomo(bool),
     ToggleAutoFollow(bool),
     ToggleOopz(bool),
     StartClicked { open_launcher: bool },
@@ -66,6 +74,10 @@ enum Message {
     FixTankRegion,
     OpenGuideDoc,
     CopyText { label: String, value: String },
+    OpenExternalUrl(String),
+    ShowDisclaimerModal,
+    AcceptDisclaimer,
+    DeclineDisclaimer,
     SettingsFieldChanged(usize, String),
     SettingsPickFile(usize),
     SettingsPickFolder(usize),
@@ -92,7 +104,6 @@ struct App {
     selected_region: RegionOption,
 
     mode: AccelMode,
-    use_mihomo: bool,
     auto_follow_server: bool,
     with_oopz: bool,
     busy: bool,
@@ -107,6 +118,7 @@ struct App {
     logs: Vec<String>,
     toast: Option<(String, bool)>,
     modal: Option<ModalKind>,
+    show_disclaimer: bool,
 
     app_icon_handle: image::Handle,
     worker_tx: Sender<WorkerEvent>,
@@ -120,7 +132,6 @@ impl App {
         let accel_script = root.join(r"accelerator_adapt\scripts\OpenWatchAccel.ps1");
         let uu_cli = root.join(r"accelerator_adapt\bin\uu-cli.exe");
         let join_logs = join_log_root();
-        let netch_root = cfg.resolved_netch_root(&root);
         let accel_root = root.join("accelerator_adapt");
 
         let launchers = discover_launchers(&root, &cfg);
@@ -128,7 +139,6 @@ impl App {
 
         let has_accel = accel_script.exists();
         let has_mihomo = accel_root.join(r"bin\mihomo.exe").exists();
-        let has_netch = netch_root.join("Netch.App.exe").exists();
         let has_node = detect_node_exe(&accel_root, &cfg.node_path).is_some();
         let has_leigod_log = detect_leigod_log_dir(&cfg.leigod_path).is_some();
         let has_uu = detect_uu_dir(&cfg.uu_path).is_some();
@@ -144,7 +154,6 @@ impl App {
             node_exists: has_node,
             leigod_log_found: has_leigod_log,
             uu_installed: has_uu,
-            netch_exists: has_netch,
             launcher_server: srv,
             detected_region: detected.map(str::to_string),
             game_path: gp.clone(),
@@ -200,6 +209,13 @@ impl App {
             push_log(&mut logs, "提示：玩完记得点「停止并暂停计时」，防止雷神后台持续扣时长。");
         }
 
+        let args: Vec<String> = std::env::args().collect();
+        let force_disclaimer = args.iter().any(|a| a == "--show-disclaimer");
+        let start_about = args
+            .windows(2)
+            .any(|w| w[0] == "--tab" && w[1].eq_ignore_ascii_case("about"));
+        let show_disclaimer = force_disclaimer || !cfg.disclaimer_accepted;
+
         let (worker_tx, worker_rx) = mpsc::channel();
         let mut app = Self {
             root: root.clone(),
@@ -208,7 +224,11 @@ impl App {
             accel_script,
             uu_cli,
             join_logs,
-            tab: NavTab::Dashboard,
+            tab: if start_about {
+                NavTab::About
+            } else {
+                NavTab::Dashboard
+            },
             launchers,
             selected_launcher,
             selected_region,
@@ -217,7 +237,6 @@ impl App {
             } else {
                 AccelMode::Direct
             },
-            use_mihomo: has_mihomo,
             auto_follow_server: true,
             with_oopz: false,
             busy: false,
@@ -230,6 +249,7 @@ impl App {
             logs,
             toast: None,
             modal: None,
+            show_disclaimer,
             app_icon_handle: icons::app_icon_image_handle(),
             worker_tx,
             worker_rx,
@@ -333,7 +353,7 @@ impl App {
         if !self.status.admin {
             self.modal = Some(ModalKind::Confirm {
                 title: "需要管理员权限".into(),
-                body: "开启加速（内置 Mihomo TUN 或 Netch 进程模式）需要管理员权限。\n是否立即以管理员身份重启本程序？".into(),
+                body: "开启加速（内置 Mihomo TUN 虚拟网卡）需要管理员权限。\n是否立即以管理员身份重启本程序？".into(),
                 action: ConfirmAction::ElevateAndRestart,
             });
             return;
@@ -360,15 +380,12 @@ impl App {
             });
             return;
         }
-        if !self.use_mihomo && !self.status.netch_exists {
+        if !self.status.mihomo_exists {
             self.modal = Some(ModalKind::Info {
-                title: "未检测到 Netch".into(),
-                body: "当前未安装 Netch。\n请打开「免 Netch · 内置 Mihomo TUN」开关后再试！".into(),
+                title: "缺少内置 TUN 核心".into(),
+                body: "未找到 accelerator_adapt\\bin\\mihomo.exe，请重新完整解压便携工具包。".into(),
             });
             return;
-        }
-        if !self.use_mihomo && self.with_oopz {
-            self.log("[提示] Netch 模式下如需同时加速 OOPZ，请在 Netch 切到组合场景（Ctrl+Alt+Shift+F11/F12）；内置 Mihomo 模式会自动分流 OOPZ。");
         }
 
         let provider = match self.mode {
@@ -391,17 +408,15 @@ impl App {
             AccelMode::Direct => unreachable!(),
         };
 
-        let frontend = if self.use_mihomo { "mihomo" } else { "netch" };
-        let fe_lbl = if self.use_mihomo { "内置Mihomo" } else { "Netch" };
         let title = if open_launcher {
             format!(
-                "开启 {} [{}] + {} 加速并打开启动器",
-                provider, self.selected_region.label, fe_lbl
+                "开启 {} [{}] 内置 Mihomo TUN 加速并打开启动器",
+                provider, self.selected_region.label
             )
         } else {
             format!(
-                "仅开启 {} [{}] + {} 加速（不启动启动器）",
-                provider, self.selected_region.label, fe_lbl
+                "仅开启 {} [{}] 内置 Mihomo TUN 加速（不启动启动器）",
+                provider, self.selected_region.label
             )
         };
 
@@ -410,12 +425,10 @@ impl App {
             "start".into(),
             "-Provider".into(),
             provider.into(),
-            "-Frontend".into(),
-            frontend.into(),
             "-Region".into(),
             self.selected_region.key.into(),
         ];
-        if self.use_mihomo && self.with_oopz {
+        if self.with_oopz {
             args.push("-WithOopz".into());
             if let Some(p) = self.status.oopz_proxy_port {
                 args.push("-OopzProxyPort".into());
@@ -446,17 +459,6 @@ impl App {
                 _ => "leigod",
             },
         };
-        let frontend = match self.status.active_frontend.as_deref() {
-            Some("netch") => "netch",
-            Some("mihomo") => "mihomo",
-            _ => {
-                if self.use_mihomo {
-                    "mihomo"
-                } else {
-                    "netch"
-                }
-            }
-        };
         let from_lbl = self
             .status
             .active_region
@@ -470,12 +472,10 @@ impl App {
             "start".into(),
             "-Provider".into(),
             provider.into(),
-            "-Frontend".into(),
-            frontend.into(),
             "-Region".into(),
             target_reg.into(),
         ];
-        if frontend == "mihomo" && self.with_oopz {
+        if self.with_oopz {
             args.push("-WithOopz".into());
             if let Some(p) = self.status.oopz_proxy_port {
                 args.push("-OopzProxyPort".into());
@@ -527,18 +527,13 @@ impl App {
                 }
                 Task::none()
             }
-            Message::ToggleMihomo(v) => {
-                self.use_mihomo = v;
-                Task::none()
-            }
             Message::ToggleAutoFollow(v) => {
                 self.auto_follow_server = v;
                 if v {
                     self.log("[自动换服] 已开启：在 OpenWatch 启动器切服时会自动同步并切换加速节点。");
                     if let Some(reg) = self.status.detected_region.clone() {
                         self.selected_region = region_by_key(&reg);
-                        let accel_live =
-                            self.status.mihomo_tun_up || self.status.netch_pid.is_some();
+                        let accel_live = self.status.mihomo_tun_up;
                         if accel_live
                             && self
                                 .status
@@ -576,7 +571,7 @@ impl App {
                 if !self.status.admin {
                     self.modal = Some(ModalKind::Info {
                         title: "需要管理员权限".into(),
-                        body: "停止加速与断开虚拟网卡/Netch 场景需要管理员权限。\n请先点左下角「未提权 · 点此提权」。".into(),
+                        body: "停止加速与移除虚拟网卡需要管理员权限。\n请先点左下角「未提权 · 点此重启」。".into(),
                     });
                     return Task::none();
                 }
@@ -589,8 +584,6 @@ impl App {
                     "stop".into(),
                     "-Provider".into(),
                     "all".into(),
-                    "-Frontend".into(),
-                    "netch".into(),
                 ];
                 self.cfg.append_ps_args(&mut args);
                 self.launch_worker("停止 OpenWatch 加速并暂停雷神计时", args, None);
@@ -605,12 +598,6 @@ impl App {
                     let mut args = vec![
                         "-Action".into(),
                         "doctor".into(),
-                        "-Frontend".into(),
-                        if self.use_mihomo {
-                            "mihomo".into()
-                        } else {
-                            "netch".into()
-                        },
                         "-Region".into(),
                         self.selected_region.key.into(),
                     ];
@@ -703,6 +690,27 @@ impl App {
                 self.toast = Some((format!("✓ 已复制 {}：{}", label, value), true));
                 Task::none()
             }
+            Message::OpenExternalUrl(url) => {
+                open_url(&url);
+                self.toast = Some((format!("已在浏览器打开：{}", url), true));
+                Task::none()
+            }
+            Message::ShowDisclaimerModal => {
+                self.show_disclaimer = true;
+                Task::none()
+            }
+            Message::AcceptDisclaimer => {
+                self.show_disclaimer = false;
+                if !self.cfg.disclaimer_accepted {
+                    self.cfg.disclaimer_accepted = true;
+                    self.draft_cfg.disclaimer_accepted = true;
+                    let _ = self.cfg.save(&self.root);
+                }
+                Task::none()
+            }
+            Message::DeclineDisclaimer => {
+                std::process::exit(0);
+            }
             Message::SettingsFieldChanged(idx, val) => {
                 match idx {
                     0 => self.draft_cfg.launcher_path = val,
@@ -710,8 +718,7 @@ impl App {
                     2 => self.draft_cfg.leigod_path = val,
                     3 => self.draft_cfg.uu_path = val,
                     4 => self.draft_cfg.node_path = val,
-                    5 => self.draft_cfg.netch_path = val,
-                    6 => self.draft_cfg.oopz_proxy_port = val,
+                    5 => self.draft_cfg.oopz_proxy_port = val,
                     _ => {}
                 }
                 Task::none()
@@ -750,8 +757,8 @@ impl App {
                     leigod_path: self.draft_cfg.leigod_path.trim().to_string(),
                     uu_path: self.draft_cfg.uu_path.trim().to_string(),
                     node_path: self.draft_cfg.node_path.trim().to_string(),
-                    netch_path: self.draft_cfg.netch_path.trim().to_string(),
                     oopz_proxy_port: self.draft_cfg.oopz_proxy_port.trim().to_string(),
+                    disclaimer_accepted: self.cfg.disclaimer_accepted,
                 };
                 match cleaned.save(&self.root) {
                     Ok(()) => {
@@ -770,7 +777,10 @@ impl App {
                 }
             }
             Message::SettingsResetAuto => {
-                self.draft_cfg = UserConfig::default();
+                self.draft_cfg = UserConfig {
+                    disclaimer_accepted: self.cfg.disclaimer_accepted,
+                    ..UserConfig::default()
+                };
                 self.toast = Some(("已清空所有路径，点击「保存并刷新」即可恢复全自动检测".into(), true));
                 Task::none()
             }
@@ -848,7 +858,7 @@ impl App {
                 let prev_srv = self.last_seen_launcher_server.clone();
                 let new_srv = snap.launcher_server.clone();
                 let detected = snap.detected_region.clone();
-                let accel_live = snap.mihomo_tun_up || snap.netch_pid.is_some();
+                let accel_live = snap.mihomo_tun_up;
                 self.status = snap;
 
                 if new_srv != prev_srv {
@@ -933,9 +943,41 @@ impl App {
             NavTab::Guide => self.view_guide(),
             NavTab::Settings => self.view_settings(),
             NavTab::Logs => self.view_logs(),
+            NavTab::About => self.view_about(),
         };
 
-        let main_col = column![page]
+        let notice_strip = container(
+            row![
+                icons::svg_icon(icons::SHIELD, 14.0, theme::AMBER_HI),
+                text(OPENSOURCE_NOTICE)
+                    .size(12)
+                    .color(theme::AMBER_HI)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..FONT_UI
+                    }),
+                space::horizontal(),
+                button(
+                    row![
+                        icons::svg_icon(icons::GITHUB, 13.0, theme::TEXT_PRIMARY),
+                        text("开源仓库").size(11),
+                    ]
+                    .spacing(5)
+                    .align_y(Vertical::Center),
+                )
+                .padding([3, 9])
+                .style(theme::subtle_chip_button_style)
+                .on_press(Message::SwitchTab(NavTab::About)),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 12])
+        .style(theme::notice_banner_style);
+
+        let main_col = column![notice_strip, page]
+            .spacing(12)
             .width(Length::Fill)
             .height(Length::Fill);
 
@@ -954,7 +996,7 @@ impl App {
                 container(main_col)
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .padding(20)
+                    .padding([14, 20])
             ]
             .width(Length::Fill)
             .height(Length::Fill),
@@ -963,7 +1005,9 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        if let Some(ref modal) = self.modal {
+        if self.show_disclaimer {
+            stack![shell, self.view_disclaimer_modal()].into()
+        } else if let Some(ref modal) = self.modal {
             stack![shell, self.view_modal(modal)].into()
         } else {
             shell.into()
@@ -1038,11 +1082,12 @@ impl App {
             nav_item(NavTab::Guide, icons::COMPASS, "新手与区服", Some("7 服".into())),
             nav_item(NavTab::Settings, icons::SLIDERS, "路径与环境", None),
             nav_item(NavTab::Logs, icons::TERMINAL, "运行日志", log_count),
+            nav_item(NavTab::About, icons::INFO, "关于项目", Some("开源".into())),
         ]
         .spacing(6);
 
         // Live Accel Status Pill
-        let accel_live = self.status.mihomo_tun_up || self.status.netch_pid.is_some();
+        let accel_live = self.status.mihomo_tun_up;
         let (live_dot, live_txt, live_bg, live_bd) = if !self.status.accel_available {
             (
                 theme::CYAN,
@@ -1292,39 +1337,22 @@ impl App {
                 ("已就绪".into(), theme::GREEN_SOFT)
             };
 
-            let (fe_title, fe_txt, fe_col) =
-                if self.use_mihomo || (!self.status.netch_exists && self.status.mihomo_exists) {
-                    let v = if self.status.mihomo_tun_up {
-                        if let Some(ref reg) = self.status.active_region {
-                            (format!("加速中 [{}]", region_short_name(reg)), theme::GREEN_SOFT)
-                        } else {
-                            ("加速中 (OWAccel)".into(), theme::GREEN_SOFT)
-                        }
-                    } else if self.status.mihomo_exists {
-                        ("已就绪".into(), theme::TEXT_SECONDARY)
-                    } else {
-                        ("组件缺失".into(), theme::RED)
-                    };
-                    ("内置 TUN (Mihomo)", v.0, v.1)
+            let (fe_txt, fe_col) = if self.status.mihomo_tun_up {
+                if let Some(ref reg) = self.status.active_region {
+                    (format!("加速中 [{}]", region_short_name(reg)), theme::GREEN_SOFT)
                 } else {
-                    let v = if let Some(pid) = self.status.netch_pid {
-                        if let Some(ref reg) = self.status.active_region {
-                            (format!("运行中 [{}]", region_short_name(reg)), theme::GREEN_SOFT)
-                        } else {
-                            (format!("运行中 ({})", pid), theme::GREEN_SOFT)
-                        }
-                    } else if self.status.netch_exists {
-                        ("待启动".into(), theme::TEXT_SECONDARY)
-                    } else {
-                        ("未安装(可选)".into(), theme::TEXT_MUTED)
-                    };
-                    ("Netch 前端", v.0, v.1)
-                };
+                    ("加速中 (OWAccel)".into(), theme::GREEN_SOFT)
+                }
+            } else if self.status.mihomo_exists {
+                ("已就绪".into(), theme::TEXT_SECONDARY)
+            } else {
+                ("组件缺失".into(), theme::RED)
+            };
 
             row![
                 metric_card("雷神加速器", lg_txt, lg_col),
                 metric_card("UU 加速器", uu_txt, uu_col),
-                metric_card(fe_title, fe_txt, fe_col),
+                metric_card("内置 TUN (Mihomo)", fe_txt, fe_col),
                 metric_card("环境与冲突", conflict_lbl, conflict_col),
             ]
             .spacing(10)
@@ -1504,14 +1532,6 @@ impl App {
                 ]
                 .spacing(12),
                 row![
-                    toggler(self.use_mihomo)
-                        .label("免 Netch · 内置 Mihomo TUN")
-                        .text_size(12)
-                        .size(18)
-                        .spacing(8)
-                        .style(theme::toggler_style(theme::AMBER))
-                        .on_toggle(Message::ToggleMihomo),
-                    space::horizontal(),
                     toggler(self.auto_follow_server)
                         .label("自动跟随启动器换服")
                         .text_size(12)
@@ -2064,13 +2084,12 @@ impl App {
         .spacing(8)
         .align_y(Vertical::Center);
 
-        let rows_meta: [(&str, &str, &str, bool); 7] = [
-            ("OpenWatch 启动器", "留空自动扫描同目录；手动指定 OpenWatchLauncher.exe", &self.draft_cfg.launcher_path, true),
+        let rows_meta: [(&str, &str, &str, bool); 6] = [
+            ("OpenWatch 启动器", "留空自动扫描同目录与上级目录；手动指定 OpenWatchLauncher.exe", &self.draft_cfg.launcher_path, true),
             ("OW1 1.74 游戏本体", "留空读取启动器配置；选择 Overwatch\\_retail_\\Overwatch.exe", &self.draft_cfg.game_path, true),
             ("雷神加速器路径", "选择 leigod.exe、安装目录或 resources\\llogs 文件夹", &self.draft_cfg.leigod_path, true),
             ("UU 加速器路径", "选择 uu.exe 或 UU 安装目录（可留空自动识别）", &self.draft_cfg.uu_path, true),
             ("Node.js 路径", "留空优先使用内置绿色 Node.js 或系统 PATH", &self.draft_cfg.node_path, true),
-            ("Netch 前端路径（可选）", "默认使用内置 Mihomo TUN，仅需 Netch 模式时配置", &self.draft_cfg.netch_path, true),
             ("OOPZ 本机代理端口", "例如 7897；留空或 0 表示自动探测 Clash / 代理端口", &self.draft_cfg.oopz_proxy_port, false),
         ];
 
@@ -2226,6 +2245,323 @@ impl App {
             .into()
     }
 
+    fn view_about(&self) -> Element<'_, Message> {
+        let hero_card = container(
+            row![
+                image(self.app_icon_handle.clone())
+                    .width(Length::Fixed(64.0))
+                    .height(Length::Fixed(64.0)),
+                column![
+                    row![
+                        text("OpenWatch 一键加速启动器")
+                            .size(20)
+                            .font(Font {
+                                weight: iced::font::Weight::Bold,
+                                ..FONT_UI
+                            }),
+                        container(text("v2.1.0").size(11).color(theme::AMBER_HI))
+                            .padding([2, 8])
+                            .style(theme::badge_style(
+                                theme::AMBER_BG,
+                                Color::from_rgba(0.976, 0.620, 0.102, 0.45),
+                            )),
+                        container(text("开源免费").size(11).color(theme::GREEN_SOFT))
+                            .padding([2, 8])
+                            .style(theme::badge_style(
+                                theme::GREEN_BG,
+                                Color::from_rgba(0.133, 0.773, 0.369, 0.45),
+                            )),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                    text(OPENSOURCE_NOTICE)
+                        .size(13)
+                        .color(theme::AMBER_HI)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    text("基于 Rust + iced 0.14 原生构建 · 静态链接零运行库依赖 · 适配雷神 / UU / 内置 Mihomo TUN")
+                        .size(11.5)
+                        .color(theme::TEXT_SECONDARY),
+                ]
+                .spacing(6),
+            ]
+            .spacing(16)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([18, 20])
+        .style(theme::card_style);
+
+        let link_card = |badge: &'static str,
+                         title: &'static str,
+                         subtitle: &'static str,
+                         url: &'static str,
+                         btn_lbl: &'static str,
+                         copy_lbl: &'static str| {
+            container(
+                row![
+                    container(icons::svg_icon(icons::GITHUB, 22.0, theme::TEXT_PRIMARY))
+                        .padding(10)
+                        .style(theme::badge_style(
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+                            theme::BORDER_SUBTLE,
+                        )),
+                    column![
+                        row![
+                            text(title).size(14).font(Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..FONT_UI
+                            }),
+                            container(text(badge).size(10).color(theme::CYAN))
+                                .padding([2, 7])
+                                .style(theme::badge_style(
+                                    theme::CYAN_BG,
+                                    Color::from_rgba(0.220, 0.741, 0.973, 0.40),
+                                )),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                        text(subtitle).size(11.5).color(theme::TEXT_MUTED),
+                        text(url)
+                            .size(12)
+                            .font(FONT_MONO)
+                            .color(theme::CYAN),
+                    ]
+                    .spacing(4),
+                    space::horizontal(),
+                    row![
+                        button(
+                            row![
+                                icons::svg_icon(icons::COPY, 12.0, theme::TEXT_PRIMARY),
+                                text("复制").size(12),
+                            ]
+                            .spacing(5)
+                            .align_y(Vertical::Center),
+                        )
+                        .padding([8, 12])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::CopyText {
+                            label: copy_lbl.to_string(),
+                            value: url.to_string(),
+                        }),
+                        button(
+                            row![
+                                icons::svg_icon(icons::EXTERNAL_LINK, 13.0, theme::BG_CANVAS),
+                                text(btn_lbl).size(12).font(Font {
+                                    weight: iced::font::Weight::Bold,
+                                    ..FONT_UI
+                                }),
+                            ]
+                            .spacing(6)
+                            .align_y(Vertical::Center),
+                        )
+                        .padding([8, 14])
+                        .style(theme::hero_button_style)
+                        .on_press(Message::OpenExternalUrl(url.to_string())),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(14)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([14, 16])
+            .style(theme::card_style)
+        };
+
+        let profile_card = link_card(
+            "Author",
+            GITHUB_USER,
+            "作者 GitHub 主页 · 欢迎交流反馈与关注更多开源工具",
+            GITHUB_PROFILE_URL,
+            "访问主页",
+            "GitHub 主页",
+        );
+
+        let repo_card = link_card(
+            "Repository",
+            GITHUB_REPO_NAME,
+            "本项目官方开源仓库 · 源码、更新发布与 Issue 反馈",
+            GITHUB_REPO_URL,
+            "打开项目仓库",
+            "项目仓库地址",
+        );
+
+        let disclaimer_card = container(
+            column![
+                row![
+                    icons::svg_icon(icons::ALERT, 16.0, theme::AMBER_HI),
+                    text("使用须知与免责声明")
+                        .size(14)
+                        .color(theme::AMBER_HI)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    space::horizontal(),
+                    button(text("弹出免责声明窗口").size(11.5))
+                        .padding([5, 11])
+                        .style(theme::amber_outline_button_style)
+                        .on_press(Message::ShowDisclaimerModal),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+                container(
+                    text(DISCLAIMER_TEXT)
+                        .size(12.5)
+                        .color(theme::TEXT_SECONDARY),
+                )
+                .width(Length::Fill)
+                .padding([12, 14])
+                .style(theme::disclaimer_body_style),
+            ]
+            .spacing(10),
+        )
+        .width(Length::Fill)
+        .padding([14, 16])
+        .style(theme::card_style);
+
+        let mut content = column![].spacing(12);
+        if let Some((ref t_msg, ok)) = self.toast {
+            content = content.push(
+                container(
+                    text(t_msg)
+                        .size(12)
+                        .color(if ok { theme::GREEN_SOFT } else { theme::AMBER_HI }),
+                )
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(theme::badge_style(
+                    if ok { theme::GREEN_BG } else { theme::AMBER_BG },
+                    if ok {
+                        Color::from_rgba(0.133, 0.773, 0.369, 0.45)
+                    } else {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                    },
+                )),
+            );
+        }
+        content = content
+            .push(hero_card)
+            .push(repo_card)
+            .push(profile_card)
+            .push(disclaimer_card);
+
+        scrollable(content.padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 0.0,
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn view_disclaimer_modal(&self) -> Element<'_, Message> {
+        let top_bar = container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fixed(4.0))
+            .style(theme::disclaimer_accent_bar_style);
+
+        let title_row = row![
+            container(icons::svg_icon(icons::ALERT, 22.0, theme::AMBER_HI))
+                .padding(9)
+                .style(theme::badge_style(
+                    theme::AMBER_BG,
+                    Color::from_rgba(0.976, 0.620, 0.102, 0.55),
+                )),
+            column![
+                text("重要提示 · 使用前必读与免责声明")
+                    .size(17)
+                    .color(theme::TEXT_PRIMARY)
+                    .font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                text(OPENSOURCE_NOTICE)
+                    .size(12)
+                    .color(theme::AMBER_HI)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..FONT_UI
+                    }),
+            ]
+            .spacing(3),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center);
+
+        let body_box = container(
+            text(DISCLAIMER_TEXT)
+                .size(13.5)
+                .color(theme::TEXT_PRIMARY),
+        )
+        .width(Length::Fill)
+        .padding([16, 18])
+        .style(theme::disclaimer_body_style);
+
+        let actions = row![
+            button(
+                container(text("不同意并退出").size(13))
+                    .width(Length::Fill)
+                    .align_x(Horizontal::Center),
+            )
+            .width(Length::FillPortion(2))
+            .padding([10, 14])
+            .style(theme::danger_button_style)
+            .on_press(Message::DeclineDisclaimer),
+            button(
+                container(
+                    row![
+                        icons::svg_icon(icons::CHECK, 15.0, theme::BG_CANVAS),
+                        text("我已阅读并同意继续（首次确认后不再提示）")
+                            .size(13)
+                            .font(Font {
+                                weight: iced::font::Weight::Bold,
+                                ..FONT_UI
+                            }),
+                    ]
+                    .spacing(7)
+                    .align_y(Vertical::Center),
+                )
+                .width(Length::Fill)
+                .align_x(Horizontal::Center),
+            )
+            .width(Length::FillPortion(4))
+            .padding([10, 16])
+            .style(theme::hero_button_style)
+            .on_press(Message::AcceptDisclaimer),
+        ]
+        .spacing(12);
+
+        let dialog = container(
+            column![
+                top_bar,
+                title_row,
+                body_box,
+                text("后续可随时在左侧「关于项目」页面重新查阅本声明与项目开源地址。")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+                actions,
+            ]
+            .spacing(15),
+        )
+        .width(Length::Fixed(560.0))
+        .padding(22)
+        .style(theme::modal_card_style);
+
+        container(dialog)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .style(theme::modal_backdrop_style)
+            .into()
+    }
+
     fn view_modal<'a>(&'a self, modal: &'a ModalKind) -> Element<'a, Message> {
         let (title, body, is_confirm) = match modal {
             ModalKind::Info { title, body } => (title.as_str(), body.as_str(), false),
@@ -2319,7 +2655,7 @@ fn run_headless_self_check(out_path: Option<&String>) {
         "standalone"
     };
     let report = format!(
-        "SELF_CHECK_OK\nui_framework=iced-0.14\nicon_embedded=true\nmode={}\nroot={}\naccel_script_exists={}\nmihomo_exists={}\nnode_exists={}\nleigod_log_found={}\nuu_installed={}\nuu_cli_exists={}\nnetch_exists={}\noopz_proxy_port={:?}\nwith_oopz_default=false\nauto_follow_default=true\nlaunchers_found={}\nlauncher_server={:?}\ndetected_region={:?}\nactive_provider={:?}\nactive_region={:?}\ngame_path={:?}\nlaunch_args={:?}\nadmin={}\nleigod_running={}\nuu_running={}\nuu_active_game={:?}\nnetch_pid={:?}\nmihomo_tun_up={}\nbnet_running={}\nclash_tun_up={}\now_pid={:?}\n",
+        "SELF_CHECK_OK\nui_framework=iced-0.14\nicon_embedded=true\nmode={}\nroot={}\naccel_script_exists={}\nmihomo_exists={}\nnode_exists={}\nleigod_log_found={}\nuu_installed={}\nuu_cli_exists={}\noopz_proxy_port={:?}\nwith_oopz_default=false\nauto_follow_default=true\nlaunchers_found={}\nlauncher_server={:?}\ndetected_region={:?}\nactive_provider={:?}\nactive_region={:?}\ngame_path={:?}\nlaunch_args={:?}\nadmin={}\nleigod_running={}\nuu_running={}\nuu_active_game={:?}\nmihomo_tun_up={}\nbnet_running={}\nclash_tun_up={}\now_pid={:?}\n",
         mode,
         root.display(),
         snap.accel_available,
@@ -2328,7 +2664,6 @@ fn run_headless_self_check(out_path: Option<&String>) {
         snap.leigod_log_found,
         snap.uu_installed,
         uu_cli.exists(),
-        snap.netch_exists,
         snap.oopz_proxy_port,
         launchers.len(),
         snap.launcher_server,
@@ -2341,7 +2676,6 @@ fn run_headless_self_check(out_path: Option<&String>) {
         snap.leigod_running,
         snap.uu_running,
         snap.uu_active_game,
-        snap.netch_pid,
         snap.mihomo_tun_up,
         snap.bnet_running,
         snap.clash_tun_up,
