@@ -3,7 +3,7 @@
 **/*.rs.bk
 **/*.pdb
 
-# ---- Local runtime configuration (machine-specific paths) ----
+# ---- Local runtime configuration (machine-specific paths & disclaimer state) ----
 /openwatch_launcher_config.json
 /accelerator_adapt/config.local.json
 
@@ -17,7 +17,6 @@
 /accelerator_adapt/bin/*
 !/accelerator_adapt/bin/README.md
 /accelerator_adapt/runtime/
-/Netch/
 
 # ---- Packaged outputs (publish via Releases, not git) ----
 /dist/

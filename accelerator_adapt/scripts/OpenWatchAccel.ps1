@@ -2,16 +2,15 @@
 <#
 OpenWatch Accelerator Adapter
 
-  UU:     official UU CLI -> international Overwatch -> Asia -> Singapore ->
-          authorized game PID -> localhost SOCKS5 bridge over UU local_proxy ->
-          Netch ProcessMode scene (default) or dedicated Mihomo TUN, TCP only
+  UU:     official UU CLI -> Overwatch target region -> authorized game PID ->
+          localhost SOCKS5 bridge over UU local_proxy -> dedicated Mihomo TUN
+          (OWAccel), TCP only
   Leigod: use the signed-in desktop session to request fresh credentials from
-          Leigod's official control API -> official OSS node core -> Netch
-          ProcessMode scene (default) or dedicated Mihomo TUN -> only OpenWatch
-          /32 and game ports
+          Leigod's official control API -> official OSS node core -> dedicated
+          Mihomo TUN (OWAccel) -> only OpenWatch /32 and game ports
 
   The two paths work independently. Nothing here edits the installed clients,
-  their services, their subscriptions, or the existing Netch subscriptions.
+  their services, or their subscriptions.
 #>
 [CmdletBinding()]
 param(
@@ -20,11 +19,6 @@ param(
 
     [ValidateSet('uu', 'leigod', 'all')]
     [string]$Provider = 'uu',
-
-    [ValidateSet('mihomo', 'netch')]
-    [string]$Frontend = 'netch',
-
-    [string]$NetchRoot = '',
 
     [string]$LeigodDir = '',
 
@@ -60,20 +54,10 @@ $State = Join-Path $Root 'state'
 $ConfigDir = Join-Path $Root 'config'
 $Tools = Join-Path $Root 'tools'
 $WorkspaceRoot = Split-Path -Parent $Root
-if ([string]::IsNullOrWhiteSpace($NetchRoot)) {
-    $NetchRoot = Join-Path $WorkspaceRoot 'Netch'
-} elseif ($NetchRoot -match '\.exe$' -and (Test-Path -LiteralPath $NetchRoot)) {
-    $NetchRoot = Split-Path -Parent $NetchRoot
-}
-$NetchRoot = [IO.Path]::GetFullPath($NetchRoot)
 
 $UuCli = Join-Path $Bin 'uu-cli.exe'
 $UuBridge = Join-Path $Tools 'uu_socks_bridge.mjs'
 $UuProbe = Join-Path $Tools 'uu_tunnel_probe.mjs'
-$NetchConfigTool = Join-Path $Tools 'netch_config.mjs'
-$NetchExe = Join-Path $NetchRoot 'Netch.App.exe'
-$NetchLog = Join-Path $NetchRoot 'logging\application.log'
-$NetchTrack = Join-Path $State 'netch-frontend.json'
 $OssExe = Join-Path $Bin 'leigod-oss-core.exe'
 $MihomoExe = Join-Path $Bin 'mihomo.exe'
 $Extractor = Join-Path $Tools 'leigod_extract_node.py'
@@ -627,7 +611,7 @@ function Show-UuStatus {
 
 function Start-Uu {
     if (-not (Test-IsAdmin)) {
-        throw 'UU 适配需要管理员权限（官方控制端、桥接授权及 Netch/进程模式或 TUN）。请从“以管理员身份运行”的终端/PowerShell 执行 start -Provider uu。'
+        throw 'UU 适配需要管理员权限（官方控制端、桥接授权及内置 Mihomo TUN）。请以管理员身份运行。'
     }
     $uuTarget = Get-UuRegionDefinition $Region
     $alreadyBoosted = $false
@@ -687,31 +671,13 @@ function Start-Uu {
         Show-UuStartResult
     }
     Write-Utf8NoBom $UuRegionFile $Region
-    if ($Frontend -eq 'netch') {
-        if ((Get-TrackedPid $OssPid 'leigod-oss-core*') -or (Test-Path -LiteralPath $NodeState)) {
-            Write-Info '检测到雷神适配正在运行，先停止它再切换到 UU'
-            Stop-Leigod
-        }
-        Start-UuUpstream
-        try {
-            Start-NetchScene -Provider 'uu'
-        }
-        catch {
-            Stop-Uu
-            throw
-        }
-        Write-Good "UU [$($uuTarget.Label)] + Netch 适配已启动（仅 TCP，不自动拉起游戏）。请从 OpenWatch 启动器点 Play。"
-        Set-ActiveAccelState -ActiveProvider 'uu' -ActiveRegion $Region -ActiveFrontend 'netch'
+    if ((Get-TrackedPid $OssPid 'leigod-oss-core*') -or (Test-Path -LiteralPath $NodeState)) {
+        Write-Info '检测到雷神适配正在运行，先停止它再切换到 UU'
+        Stop-Leigod
     }
-    else {
-        if ((Get-TrackedPid $OssPid 'leigod-oss-core*') -or (Test-Path -LiteralPath $NodeState)) {
-            Write-Info '检测到雷神适配正在运行，先停止它再切换到 UU'
-            Stop-Leigod
-        }
-        Start-UuAdapter
-        Set-ActiveAccelState -ActiveProvider 'uu' -ActiveRegion $Region -ActiveFrontend 'mihomo'
-        Write-Good "UU [$($uuTarget.Label)] + 内置 Mihomo TUN 适配已启动（不自动拉起游戏）。请从 OpenWatch 启动器点 Play。"
-    }
+    Start-UuAdapter
+    Set-ActiveAccelState -ActiveProvider 'uu' -ActiveRegion $Region -ActiveFrontend 'mihomo'
+    Write-Good "UU [$($uuTarget.Label)] + 内置 Mihomo TUN 适配已启动（不自动拉起游戏）。请从 OpenWatch 启动器点 Play。"
 }
 
 function Show-UuStartResult {
@@ -1384,17 +1350,14 @@ function Stop-LeigodCloudSession {
 function Show-LeigodStatus {
     $mproc = Get-TrackedPid $MihomoPid 'mihomo'
     $oproc = Get-TrackedPid $OssPid 'leigod-oss-core*'
-    $label = if ($Frontend -eq 'netch') { '雷神上游' } else { 'Shared TUN adapter' }
-    Write-Info ("$label`: mihomo={0} leigod_oss={1} leigod_socks={2} leigod_api={3}" -f `
+    Write-Info ("内置 Mihomo TUN: mihomo={0} leigod_oss={1} leigod_socks={2} leigod_api={3}" -f `
         $(if ($mproc) { "PID $($mproc.Id)" } else { 'off' }), `
         $(if ($oproc) { "PID $($oproc.Id)" } else { 'off' }), `
         (Test-LocalPort $SocksPort), (Test-LocalPort $ApiPort))
-    if ($Frontend -ne 'netch') {
-        $adapter = Get-NetAdapter -Name $TunName -ErrorAction SilentlyContinue
-        if ($adapter) { Write-Good "TUN 网卡 $TunName 已存在 (ifIndex=$($adapter.ifIndex), status=$($adapter.Status))" }
-        else { Write-Info "TUN 网卡 $TunName 未创建" }
-    }
-    if ($Frontend -ne 'netch' -and $mproc) {
+    $adapter = Get-NetAdapter -Name $TunName -ErrorAction SilentlyContinue
+    if ($adapter) { Write-Good "TUN 网卡 $TunName 已存在 (ifIndex=$($adapter.ifIndex), status=$($adapter.Status))" }
+    else { Write-Info "TUN 网卡 $TunName 未创建" }
+    if ($mproc) {
         $activeTargets = @(Get-RegionTargetIps -Reg $Region)
         foreach ($tip in $activeTargets) {
             $prefix = "$tip/32"
@@ -1418,7 +1381,7 @@ function Show-LeigodStatus {
 
 function Start-Leigod {
     if (-not (Test-IsAdmin)) {
-        throw '雷神路径需要管理员权限来运行 Netch 进程模式或独立 TUN，并需要读取雷神客户端的登录会话日志。请右键“以管理员身份运行”终端或 PowerShell，再执行 start -Provider leigod。'
+        throw '雷神路径需要管理员权限来运行内置 Mihomo TUN，并读取雷神客户端的登录会话日志。请以管理员身份运行。'
     }
     if (-not (Test-Path -LiteralPath $MihomoExe)) { throw "缺少 Mihomo: $MihomoExe" }
     # Starting Leigod replaces any active adapter path without leaving UU's
@@ -1514,20 +1477,6 @@ function Start-Leigod {
         line_title = $chosen.line_title
     }
     Write-Utf8NoBom $NodeState ($saved | ConvertTo-Json -Depth 6)
-    if ($Frontend -eq 'netch') {
-        Write-Good "已选定雷神节点 $($chosen.ip):$($chosen.port)，准备接入 Netch"
-        try {
-            Start-NetchScene -Provider 'leigod'
-        }
-        catch {
-            Stop-TrackedProcess $OssPid 'leigod-oss-core*' | Out-Null
-            throw
-        }
-        Set-ActiveAccelState -ActiveProvider 'leigod' -ActiveRegion $Region -ActiveFrontend 'netch'
-        Write-Good '雷神 + Netch 适配已启动（TCP+UDP）。请从 OpenWatch 启动器登录。'
-        if ($OpenGame) { Start-OpenWatchGame }
-        return
-    }
     Write-Good "已选定雷神节点 $($chosen.ip):$($chosen.port)，启动仅含 OpenWatch 的独立 TUN"
     try {
         $mihomoProc = Start-MihomoTun
@@ -1593,306 +1542,6 @@ function Stop-Leigod {
     }
 }
 
-function Get-NetchDefinition {
-    param([Parameter(Mandatory = $true)][ValidateSet('uu', 'leigod')][string]$Provider)
-    if ($Provider -eq 'uu') {
-        return [pscustomobject]@{
-            Provider  = 'uu'
-            SceneName = 'OpenWatch Netch - UU (TCP)'
-            LogName   = 'OpenWatch 守望先锋1 - UU（Netch 前端，仅 TCP）'
-            Hotkey    = 'Ctrl+Alt+Shift+F9'
-            Key       = 0x78
-        }
-    }
-    return [pscustomobject]@{
-        Provider  = 'leigod'
-        SceneName = 'OpenWatch Netch - Leigod (TCP+UDP)'
-        LogName   = 'OpenWatch 守望先锋1 - 雷神（Netch 前端，TCP+UDP）'
-        Hotkey    = 'Ctrl+Alt+Shift+F10'
-        Key       = 0x79
-    }
-}
-
-function Get-NetchProcess {
-    return Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessName -eq 'Netch.App' -or $_.ProcessName -eq 'Netch' } |
-        Select-Object -First 1
-}
-
-function Read-NetchLogText {
-    if (-not (Test-Path -LiteralPath $NetchLog)) { return '' }
-    $stream = [IO.File]::Open($NetchLog, [IO.FileMode]::Open, [IO.FileAccess]::Read,
-        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-    $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8, $true)
-    try { return $reader.ReadToEnd() }
-    finally {
-        $reader.Dispose()
-        $stream.Dispose()
-    }
-}
-
-function Get-NetchEvents {
-    $text = Read-NetchLogText
-    if ([string]::IsNullOrEmpty($text)) { return }
-    $pattern = '(?m)^\[(?<ts>[^\]]+)\]\[Information\] (?<kind>Start MainController: (?<type>[^\s]+) \[0\](?<scene>.*)|Stop Main Controller)[ \t]*\r?$'
-    foreach ($match in [regex]::Matches($text, $pattern)) {
-        $kind = $match.Groups['kind'].Value.Trim()
-        [pscustomobject]@{
-            Timestamp = $match.Groups['ts'].Value
-            Running   = $kind.StartsWith('Start MainController:')
-            Type      = $match.Groups['type'].Value
-            # Netch logs the mode remarks after [0], not the scene caption.
-            LogName   = $match.Groups['scene'].Value.Trim()
-            Text      = $kind
-        }
-    }
-}
-
-function Invoke-NetchConfigTool {
-    param([Parameter(Mandatory = $true)][ValidateSet('install', 'status')][string]$ToolAction)
-    if (-not (Test-Path -LiteralPath $NetchConfigTool)) { throw "缺少 Netch 配置工具: $NetchConfigTool" }
-    $node = Get-NodeExe
-    if (-not $node) { throw '找不到 Node.js，无法检查 Netch 配置' }
-    $cap = Invoke-Captured -FilePath $node -Arguments @(
-        $NetchConfigTool, '--action', $ToolAction, '--root', $NetchRoot
-    ) -TimeoutMs 30000 -WorkingDirectory $WorkspaceRoot
-    $parsed = $null
-    if (-not [string]::IsNullOrWhiteSpace($cap.StdOut)) {
-        try { $parsed = $cap.StdOut | ConvertFrom-Json } catch { $parsed = $null }
-    }
-    if ($ToolAction -eq 'status' -and $cap.ExitCode -eq 1 -and $parsed) { return $parsed }
-    if ($cap.ExitCode -ne 0 -or -not $parsed) {
-        $reason = if ($cap.StdErr.Trim()) { $cap.StdErr.Trim() } else { "exit=$($cap.ExitCode)" }
-        throw "Netch 配置工具失败: $reason"
-    }
-    return $parsed
-}
-
-function Send-GlobalHotkey {
-    param([byte[]]$Modifiers, [byte]$Key)
-    if (-not ('OpenWatchHotkeySender' -as [type])) {
-        Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Threading;
-
-public static class OpenWatchHotkeySender
-{
-    [DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
-    [DllImport("user32.dll")]
-    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
-
-    private static void SendKey(byte vk, bool release)
-    {
-        byte scan = (byte)MapVirtualKey(vk, 0);
-        keybd_event(vk, scan, release ? 2u : 0u, UIntPtr.Zero);
-    }
-
-    public static void Send(byte[] modifiers, byte key)
-    {
-        foreach (byte modifier in modifiers) SendKey(modifier, false);
-        SendKey(key, false);
-        Thread.Sleep(80);
-        SendKey(key, true);
-        for (int i = modifiers.Length - 1; i >= 0; i--) SendKey(modifiers[i], true);
-    }
-}
-'@
-    }
-    [OpenWatchHotkeySender]::Send($Modifiers, $Key)
-}
-
-function Start-NetchScene {
-    param([Parameter(Mandatory = $true)][ValidateSet('uu', 'leigod')][string]$Provider)
-    $def = Get-NetchDefinition -Provider $Provider
-    $status = Invoke-NetchConfigTool -ToolAction 'status'
-    $proc = Get-NetchProcess
-    if (-not $status.configured) {
-        if ($proc) {
-            throw 'Netch 中的 OpenWatch 专用配置未通过校验；请查看 Netch 前端诊断。'
-        }
-        Write-Info '首次配置：向 Netch 添加两个独立节点、场景和模式，保留现有订阅及场景'
-        $installed = Invoke-NetchConfigTool -ToolAction 'install'
-        if (-not $installed.configured) { throw 'Netch 配置安装后校验未通过' }
-        $status = $installed
-        Write-Good 'Netch 专用节点、场景和模式已配置，原始配置已保留备份'
-    }
-
-    if (-not $proc) {
-        if (-not (Test-Path -LiteralPath $NetchExe)) { throw "找不到 Netch 程序: $NetchExe" }
-        $versionPattern = '(?m)^\[[^\]]+\]\[Information\] Netch Version:[^\r\n]*'
-        $beforeVersion = [regex]::Match((Read-NetchLogText), $versionPattern).Value
-        Write-Info "启动 Netch: $NetchExe"
-        $proc = Start-Process -FilePath $NetchExe -WorkingDirectory $NetchRoot -PassThru
-        $listed = $false
-        $versionDeadline = (Get-Date).AddSeconds($TimeoutSeconds)
-        while ((Get-Date) -lt $versionDeadline) {
-            Start-Sleep -Milliseconds 300
-            $proc.Refresh()
-            if ($proc.HasExited) { throw "Netch 进程启动后退出，请查看 $NetchLog" }
-            $versionLine = [regex]::Match((Read-NetchLogText), $versionPattern).Value
-            # Netch rotates application.log when a new instance starts, so a
-            # simple occurrence count would compare the new file against itself.
-            if ($versionLine -and $versionLine -ne $beforeVersion) { $listed = $true; break }
-        }
-        if (-not $listed) { throw "等待 Netch 初始化超时；请查看 $NetchLog" }
-        Start-Sleep -Milliseconds 1800
-        $proc = Get-NetchProcess
-        if (-not $proc) { throw "Netch 进程已退出，请查看 $NetchLog" }
-    }
-
-    $events = @(Get-NetchEvents)
-    $latest = $events | Select-Object -Last 1
-    if ($latest -and $latest.Running -and $latest.LogName -eq $def.LogName) {
-        Write-Good "Netch 已在运行目标场景: $($def.SceneName)"
-        $already = $true
-    }
-    else {
-        $already = $false
-        # Each scene has its own switch hotkey. Netch toggles that scene even
-        # when another scene is active, so explicitly disconnect our other
-        # adapter first; unrelated user scenes are never touched.
-        if ($latest -and $latest.Running) {
-            $ownedNames = @((Get-NetchDefinition 'uu').LogName, (Get-NetchDefinition 'leigod').LogName)
-            if ($ownedNames -contains $latest.LogName) {
-                $beforeDisconnect = @($events).Count
-                Write-Info "先断开 Netch 当前场景: $($latest.LogName)"
-                Send-GlobalHotkey -Modifiers @(0x11, 0x12) -Key 0x30
-                $disconnected = $false
-                $disconnectDeadline = (Get-Date).AddSeconds($TimeoutSeconds)
-                while ((Get-Date) -lt $disconnectDeadline) {
-                    Start-Sleep -Milliseconds 300
-                    $nowEvents = @(Get-NetchEvents)
-                    if ($nowEvents.Count -gt $beforeDisconnect) {
-                        $newEvents = @($nowEvents | Select-Object -Skip $beforeDisconnect)
-                        if (@($newEvents | Where-Object { -not $_.Running }).Count -gt 0) { $disconnected = $true; break }
-                    }
-                }
-                if (-not $disconnected) { throw '切换前无法断开 Netch 当前 OpenWatch 场景，请查看 Netch 日志' }
-                Start-Sleep -Milliseconds 700
-                $events = @(Get-NetchEvents)
-            }
-        }
-        $beforeEvents = $events.Count
-        $beforeSuccess = ([regex]::Matches((Read-NetchLogText), '(?m)^\[[^\]]+\]\[Debug\] Tuned process Netch \(')).Count
-        Write-Info "通过全局热键切换 Netch 场景: $($def.Hotkey)"
-        # Ctrl+Alt+Shift+F9/F10. Netch owns the registered hotkey and performs
-        # the authenticated/local SOCKS switch itself.
-        Send-GlobalHotkey -Modifiers @(0x11, 0x12, 0x10) -Key ([byte]$def.Key)
-        $matched = $false
-        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-        while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 400
-            $nowEvents = @(Get-NetchEvents)
-            $successCount = ([regex]::Matches((Read-NetchLogText), '(?m)^\[[^\]]+\]\[Debug\] Tuned process Netch \(')).Count
-            if ($nowEvents.Count -gt $beforeEvents -and $successCount -gt $beforeSuccess) {
-                $last = $nowEvents | Select-Object -Last 1
-                if ($last.Running -and $last.LogName -eq $def.LogName) { $matched = $true; break }
-            }
-        }
-        if (-not $matched) {
-            throw "Netch 未在 $TimeoutSeconds 秒内切到 '$($def.SceneName)'。热键 $($def.Hotkey) 可能被其他程序占用；请查看 $NetchLog"
-        }
-        Start-Sleep -Milliseconds 600
-        $confirmed = @(Get-NetchEvents) | Select-Object -Last 1
-        if (-not $confirmed -or -not $confirmed.Running -or $confirmed.LogName -ne $def.LogName) {
-            throw "Netch 启动后未保持目标场景，请查看 $NetchLog"
-        }
-    }
-    $proc = Get-NetchProcess
-    if (-not $proc) { throw "Netch 进程已退出，无法记录前端状态" }
-    $track = [ordered]@{
-        pid        = [int]$proc.Id
-        provider   = $def.Provider
-        sceneName  = $def.SceneName
-        hotkey     = $def.Hotkey
-        started_at = (Get-Date).ToString('o')
-    }
-    Write-Utf8NoBom $NetchTrack ($track | ConvertTo-Json)
-    if (-not $already) { Write-Good "Netch 已切换到场景: $($def.SceneName)" }
-}
-
-function Stop-NetchScene {
-    param([Parameter(Mandatory = $true)][ValidateSet('uu', 'leigod', 'all')][string]$Provider)
-    $proc = Get-NetchProcess
-    if (-not $proc) {
-        Remove-Item -LiteralPath $NetchTrack -Force -ErrorAction SilentlyContinue
-        Write-Info 'Netch 未运行'
-        return
-    }
-    $events = @(Get-NetchEvents)
-    $latest = $events | Select-Object -Last 1
-    if (-not $latest -or -not $latest.Running) {
-        Remove-Item -LiteralPath $NetchTrack -Force -ErrorAction SilentlyContinue
-        Write-Info 'Netch 当前没有运行场景'
-        return
-    }
-    $ownedNames = @((Get-NetchDefinition 'uu').LogName, (Get-NetchDefinition 'leigod').LogName)
-    $shouldStop = if ($Provider -eq 'all') {
-        $ownedNames -contains $latest.LogName
-    }
-    else {
-        $latest.LogName -eq (Get-NetchDefinition $Provider).LogName
-    }
-    if (-not $shouldStop) {
-        Write-Info "Netch 正在运行其他场景，保持不动: $($latest.LogName)"
-        return
-    }
-    $before = $events.Count
-    Write-Info "向 Netch 发送断连热键 Ctrl+Alt+0，停止当前场景: $($latest.LogName)"
-    Send-GlobalHotkey -Modifiers @(0x11, 0x12) -Key 0x30
-    $stopped = $false
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 300
-        $now = @(Get-NetchEvents)
-        if ($now.Count -gt $before) {
-            $newEvents = @($now | Select-Object -Skip $before)
-            if (@($newEvents | Where-Object { -not $_.Running }).Count -gt 0) { $stopped = $true; break }
-        }
-    }
-    if (-not $stopped) { throw "Netch 未在 $TimeoutSeconds 秒内确认断连，请查看 $NetchLog" }
-    Start-Sleep -Milliseconds 800
-    Remove-Item -LiteralPath $NetchTrack -Force -ErrorAction SilentlyContinue
-    Write-Good 'Netch 场景已断开'
-}
-
-function Show-NetchFrontendStatus {
-    try {
-        $status = Invoke-NetchConfigTool -ToolAction 'status'
-        Write-Info ("Netch 前端: configured={0} nodes={1} scenes={2} modes={3} root={4}" -f `
-            $status.configured, $status.nodes, $status.scenes, $status.modes, $status.root)
-        foreach ($item in @($status.items)) {
-            Write-Info ("  {0}: node={1} scene={2} mode={3} hotkey={4}" -f `
-                $item.key, $item.nodeExpected, $item.sceneExpected, $item.modeOk, $item.hotkey)
-        }
-    }
-    catch { Write-WarnLine $_.Exception.Message }
-    $proc = Get-NetchProcess
-    if ($proc) { Write-Good "Netch 进程: PID $($proc.Id)" }
-    else { Write-Info 'Netch 进程: off' }
-    $latest = @(Get-NetchEvents) | Select-Object -Last 1
-    if ($latest) {
-        if ($latest.Running) { Write-Good "Netch 最近会话: running=true scene=$($latest.LogName) type=$($latest.Type) at $($latest.Timestamp)" }
-        else { Write-Info "Netch 最近会话: running=false at $($latest.Timestamp)" }
-    }
-    else { Write-Info 'Netch 最近会话: 无可用记录' }
-}
-
-function Show-NetchDoctor {
-    Write-Info "Netch 前端: $Frontend"
-    if ($Frontend -ne 'netch') { return }
-    if (Test-Path -LiteralPath $NetchExe) { Write-Good "存在 $NetchExe" }
-    else { Write-WarnLine "缺少 $NetchExe" }
-    if (Test-Path -LiteralPath $NetchLog) { Write-Good "存在 $NetchLog" }
-    else { Write-WarnLine "缺少 $NetchLog" }
-    try { Show-NetchFrontendStatus } catch { Write-WarnLine $_.Exception.Message }
-    if (-not (Test-IsAdmin)) { Write-WarnLine 'Netch 与进程模式通常需要管理员权限；当前终端未提升' }
-    Write-Info 'Netch 专用热键为 Ctrl+Alt+Shift+F9 / F10；若被占用，场景不会切换'
-}
-
 function Show-Doctor {
     Write-Info "Root: $Root"
     Write-Info "Admin: $(Test-IsAdmin)"
@@ -1941,7 +1590,6 @@ function Show-Doctor {
     Show-UuStatus
     Show-UuAdapterStatus
     Show-LeigodStatus
-    Show-NetchDoctor
 }
 
 # ---------------------------------------------------------------------------
@@ -1956,30 +1604,14 @@ try {
             else { Start-Leigod }
         }
         'stop' {
-            if ($Frontend -eq 'netch') {
-                try {
-                    Stop-NetchScene -Provider $Provider
-                }
-                finally {
-                    if ($Provider -eq 'all') {
-                        Stop-Leigod
-                        Stop-Uu
-                    }
-                    elseif ($Provider -eq 'leigod') { Stop-Leigod }
-                    else { Stop-Uu }
-                }
+            if ($Provider -eq 'all') {
+                Stop-Leigod
+                Stop-Uu
             }
-            else {
-                if ($Provider -eq 'all') {
-                    Stop-Leigod
-                    Stop-Uu
-                }
-                elseif ($Provider -eq 'leigod') { Stop-Leigod }
-                else { Stop-Uu }
-            }
+            elseif ($Provider -eq 'leigod') { Stop-Leigod }
+            else { Stop-Uu }
         }
         'status' {
-            if ($Frontend -eq 'netch') { Show-NetchFrontendStatus }
             Show-UuStatus
             Show-UuAdapterStatus
             Show-LeigodStatus

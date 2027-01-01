@@ -279,8 +279,8 @@ async function stopSdkSession(gameId = GAME_ID) {
         method: 100007,
         param: {
           game_id: gameId,
-          _reason: { code: 10007, msg: '切换到 Netch 适配器' },
-          reason: { code: 10007, message: '切换到 Netch 适配器' },
+          _reason: { code: 10007, msg: '切换到内置 Mihomo TUN 适配器' },
+          reason: { code: 10007, message: '切换到内置 Mihomo TUN 适配器' },
         },
         id: 73,
       }));
