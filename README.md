@@ -10,7 +10,7 @@
 - **仓库地址**：https://github.com/HikigayaHachiman0211/OpenWatch-Accel
 - **作者主页**：https://github.com/HikigayaHachiman0211
 - **适用平台**：Windows 10 / 11 x64（静态链接零 VC++ 运行库依赖）
-- **当前版本**：`v2.1.0`（实测 OpenWatch Launcher `v1.0.19`）· 更新日期：2027-01-02
+- **当前版本**：`v2.2.0`（实测 OpenWatch Launcher `v1.0.19`）· 更新日期：2027-01-02
 
 > 本项目为社区爱好者维护的第三方开源工具，与 Blizzard、网易 UU、雷神加速器、OpenWatch Launcher 官方均无隶属关系。仓库仅包含自有源码与文档，**绝不包含**游戏客户端本体、第三方闭源二进制、个人账号或节点凭据。
 
@@ -28,8 +28,15 @@
 
 - **纯内置 Mihomo TUN（零第三方代理前端）**：自 `v2.1.0` 起彻底移除 Netch 依赖，启动时自动创建仅路由社区服 `/32` IP 的独立虚拟网卡 `OWAccel`，不影响其他软件流量，按需支持顺带分流 OOPZ 代理端口（默认关闭）。
 - **现代战术风桌面控制台（Rust + `iced 0.14`）**：
-  - 左侧五标签导航：**加速与启动 / 新手与区服 / 路径与环境 / 运行日志 / 关于项目**，内置专属应用图标与 Windows 11 原生文件/目录选择框（`rfd`）。
+  - 左侧六标签导航：**加速与启动 / 诊断与测速 / 新手与区服 / 路径与环境 / 运行日志 / 关于项目**，内置专属应用图标与 Windows 11 原生文件/目录选择框（`rfd`）。
   - **首次启动免责声明弹窗** + **全界面顶部常驻开源免费横幅**，关于页内置 GitHub 主页与项目仓库直达入口。
+- **智能中文报错诊断中心（`v2.2.0` 新增）**：
+  - 自动联动解析 `%LOCALAPPDATA%\OpenWatch\PlayerClient\last-login-report.txt`、最新 `openwatch-join.log` 与本工具运行日志，并支持手动粘贴任意英文报错原文。
+  - 内置 16+ 条真实社区服/加速器中文诊断规则（`casc:`、`--tank_Region` 缺失/错写、`signon` 通道被拒、`gameroute` UDP 无响应、非零退出码、完整性校验失败、`LEIGOD_*`、`UU_NOT_RUNNING` 等），附带 **一键修复按钮**（一键补全防黑屏参数、强制清理残留 `Overwatch.exe`、一键停加速等）与 **一键复制脱敏求助报告**（自动抹去 Windows 用户名、路径与登录账号）。
+- **实时网络雷达 & 7 服并发测速（`v2.2.0` 新增）**：
+  - 主控台直接展示最近对局 8 路 UDP 探针的最佳延迟与最大丢包胶囊；「诊断与测速」页内置 **7 区服原生并发 TCP 测速**，带信号强度进度条、最快推荐徽标与一键切换目标区服。
+- **退游防忘停雷神守卫（`v2.2.0` 新增）**：
+  - 监测到 `Overwatch.exe` 从运行转为退出且加速 TUN 仍开启时，默认启动 **60 秒安全倒计时横幅**（重启游戏自动取消，也可随时点「取消」或「立即停止」），归零后自动停止加速并暂停雷神云端计时，防止后台漏扣时长。
 - **全区服覆盖与自动跟随换服**：
   - 支持 **国服上海（腾讯云 `150.158.106.142`）**、**国服济南（`43.249.194.61`）**、新加坡、日服、韩服、港台、美西洛杉矶、美东 Glorp、欧服法兰克福 1/2、大洋洲。
   - 每 4 秒读取 OpenWatch 启动器当前选中区服并自动同步切换加速节点（游戏运行中触发换服保护，绝不中途断线）。
@@ -43,7 +50,8 @@
 ```text
 OpenWatch-Accel/
 ├─ ow_launcher_ui/                 # 一键启动器源码（Rust / iced 0.14）
-│  ├─ src/main.rs                  # 主界面、首次免责弹窗、关于页、轮询与 --self-check
+│  ├─ src/main.rs                  # 主界面、首次免责弹窗、诊断/测速/关于页、退游守卫与 --self-check
+│  ├─ src/diag.rs                  # 智能中文报错诊断引擎、8 路对局遥测、7 服并发测速与脱敏求助报告
 │  ├─ src/backend.rs               # 配置持久化、同级/上级启动器发现、区服映射、脚本调用
 │  ├─ src/icons.rs  src/theme.rs   # 内嵌 Lucide 风格 SVG 图标与暗色战术主题
 │  ├─ assets/                      # 专属应用图标（app_icon.ico / app_icon_256.png）
@@ -119,7 +127,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $acc -Action doctor -Region 
 
 | 路径 | 用途 | 是否入库 |
 |---|---|---|
-| `<工具根目录>\openwatch_launcher_config.json` | 路径设置与首次免责声明确认标记 | 否（`.gitignore` 已忽略） |
+| `<工具根目录>\openwatch_launcher_config.json` | 路径设置、首次免责声明确认标记与退游自动停雷神开关 | 否（`.gitignore` 已忽略） |
 | `accelerator_adapt\state\*` | 运行 PID、短时节点缓存、`mihomo.openwatch.yaml` 与日志；停止时自动清理敏感文件 | 否（`.gitignore` 已忽略） |
 | `accelerator_adapt\bin\`、`runtime\` | 第三方二进制与便携 Node.js | 否（`.gitignore` 已忽略） |
 
@@ -147,6 +155,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $acc -Action doctor -Region 
 
 - 欢迎提 Issue / PR 更新新社区服节点、优化选线或修复兼容性问题。
 - 提交前请确保未夹带 `state/`、`target/`、`bin/*.exe` 或个人配置，并通过以下本地校验：
-  1. `cargo build --release --locked --manifest-path ow_launcher_ui\Cargo.toml`
+  1. `cargo test --locked --manifest-path ow_launcher_ui\Cargo.toml` 与 `cargo build --release --locked --manifest-path ow_launcher_ui\Cargo.toml`
   2. `node --check accelerator_adapt\tools\*.mjs` 与 `node accelerator_adapt\tools\leigod_cloud_node.mjs --selftest`
   3. `OpenWatchAccel.ps1` 保持 **UTF-8 with BOM** 且 PowerShell AST 零语法错误。

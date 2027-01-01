@@ -48,6 +48,9 @@ jobs:
           }
           if ($failed) { exit 1 }
 
+      - name: Run Rust unit tests
+        run: cargo test --locked --manifest-path ow_launcher_ui/Cargo.toml
+
       - name: Build launcher (release)
         run: cargo build --release --locked --manifest-path ow_launcher_ui/Cargo.toml
 
