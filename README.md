@@ -10,9 +10,9 @@
 - **仓库地址**：https://github.com/HikigayaHachiman0211/OpenWatch-Accel
 - **作者主页**：https://github.com/HikigayaHachiman0211
 - **适用平台**：Windows 10 / 11 x64（静态链接零 VC++ 运行库依赖）
-- **当前版本**：`v2.3.0`（实测 OpenWatch Launcher `v1.0.25`）· 更新日期：2027-01-02
+- **当前版本**：`v2.3.1`（实测 OpenWatch Launcher `v1.0.25`）· 更新日期：2027-01-02
 
-> 本项目为社区爱好者维护的第三方开源工具，与 Blizzard、网易 UU、雷神加速器、OpenWatch Launcher 官方均无隶属关系。仓库仅包含自有源码与文档，**绝不包含**游戏客户端本体、第三方闭源二进制、个人账号或节点凭据。
+> 本项目为社区爱好者维护的第三方开源工具，与 Blizzard、网易 UU、雷神加速器、OpenWatch Launcher 官方均无隶属关系。仓库仅包含自有源码与文档；OW1 游戏客户端可通过下文的磁力链接或百度网盘获取，个人账号与节点凭据不入库。
 
 ---
 
@@ -37,10 +37,11 @@
 - **现代战术风桌面控制台（Rust + `iced 0.14`）**：
   - 左侧七标签导航：**加速与启动 / 诊断与测速 / 下载与安装 / 新手与区服 / 路径与环境 / 运行日志 / 关于项目**，内置专属应用图标与 Windows 11 原生文件/目录选择框（`rfd`）。
   - **首次启动免责声明弹窗** + **全界面顶部常驻开源免费横幅**，关于页内置 GitHub 主页与项目仓库直达入口。
-- **下载与一键安装中心（`v2.3.0` 新增 · 100% 合规）**：
+- **下载与一键安装中心（`v2.3.0` 新增）**：
+  - **OW1 1.74 游戏本体双通道下载（`v2.3.1` 新增）**：「下载与安装」页直接提供 **磁力链接** 与 **百度网盘（提取码 `wk49`）** 两种获取方式，支持一键复制完整磁力链接、复制网盘分享链接与提取码、单独复制提取码，以及直接打开百度网盘。
   - **最新版 OpenWatch 启动器一键加速下载/更新**：自动解析官方 `latest.json`（`http://172.234.43.81/openwatch/latest.json`），支持在 **自动优选 / 本机代理 / 雷神专线（`17894`） / 直连或国内镜像** 间自由切换，实时进度条 + 内置纯 Rust **SHA-256 强制校验** + 自动解压就位。
   - **缺失运行组件一键补齐**：针对从 GitHub Releases 仅下载单文件 EXE 的玩家，内置一键拉取官方 `Mihomo TUN`（支持代理/雷神/国内镜像回退）、阿里官方镜像 `npmmirror` 便携 `Node.js` 与官方 600 KB 绿色 `7zr.exe`。
-  - **本地 OW1 1.74 游戏包一键安装向导（合规 BYO）**：绝不内置任何暴雪版权下载链接；玩家选中自备 `.7z`（支持未改名 `.baiduyun.p.downloading`）后，自动核对精确大小、一键修复网盘后缀、防误覆盖 OW2 校验、检查 29 GiB 剩余空间、可选流式 MD5 校验，并调用 7z 带进度条解压后自动将 `Overwatch\_retail_\Overwatch.exe` 与 `--tank_Region=US` 写入 OpenWatch 启动器。
+  - **本地 OW1 1.74 游戏包一键安装向导**：通过磁力链接或百度网盘下载 `.7z`（支持未改名 `.baiduyun.p.downloading`）后选中本地压缩包，自动核对大小、一键修复网盘后缀、防误覆盖 OW2 校验、检查 29 GiB 剩余空间、可选流式 MD5 校验，并调用 7z 带进度条解压后自动将 `Overwatch\_retail_\Overwatch.exe` 与 `--tank_Region=US` 写入 OpenWatch 启动器。
 - **智能中文报错诊断中心（`v2.2.0` 新增）**：
   - 自动联动解析 `%LOCALAPPDATA%\OpenWatch\PlayerClient\last-login-report.txt`、最新 `openwatch-join.log` 与本工具运行日志，并支持手动粘贴任意英文报错原文。
   - 内置 16+ 条真实社区服/加速器中文诊断规则（`casc:`、`--tank_Region` 缺失/错写、`signon` 通道被拒、`gameroute` UDP 无响应、非零退出码、完整性校验失败、`LEIGOD_*`、`UU_NOT_RUNNING` 等），附带 **一键修复按钮**（一键补全防黑屏参数、强制清理残留 `Overwatch.exe`、一键停加速等）与 **一键复制脱敏求助报告**（自动抹去 Windows 用户名、路径与登录账号）。
@@ -91,6 +92,25 @@ OpenWatch-Accel/
 ---
 
 ## 快速开始
+
+### 游戏本体下载（OW1 1.74，约 25.8 GB）
+
+任选以下一种方式获取 `1.74.0.0.104319` 客户端（工具左侧 **「下载与安装」** 页也提供相同入口，可一键复制或打开）：
+
+**方式一：磁力链接**
+
+```text
+magnet:?xt=urn:btih:439c904fc7283b4f0e8cde3ad76dbbcb648798b9&dn=overwatch.-multi.-1.74.0.0.104319-dev-hackers.-7z&xl=27732738048&tr=http%3A%2F%2Fbt1.archive.org%3A6969%2Fannounce&tr=http%3A%2F%2Fbt2.archive.org%3A6969%2Fannounce&ws=
+```
+
+复制完整磁力后，可使用迅雷、qBittorrent 等 BT 客户端下载，或粘贴到支持磁力离线下载的网盘。
+
+**方式二：百度网盘**（分享文件夹 `Overwatch1`）
+
+- 链接：<https://pan.baidu.com/s/1ju2f4l9CzIViwl-ExUzAgA?pwd=wk49>
+- 提取码：`wk49`
+
+下载完成后解压到独立目录（例如 `D:\Overwatch1\OverwatchClient\`），确认存在 `OverwatchClient\Overwatch\_retail_\Overwatch.exe`。详细步骤与校验参考见 [`docs/QUICKSTART.md`](docs/QUICKSTART.md)。
 
 ### 玩家使用（推荐）
 
@@ -162,7 +182,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $acc -Action doctor -Region 
 | Node.js 22+ | 运行 `accelerator_adapt/tools/*.mjs` | MIT |
 | Python 3.10+（可选） | 仅 SDK 内存兜底与可选探针（脚本已内置纯 PowerShell 探针） | PSF License |
 | Rust crates（`iced 0.14`、`rfd 0.18`、`winresource` 等） | 构建静态单文件桌面 GUI | 见 `ow_launcher_ui/Cargo.lock` |
-| OpenWatch Launcher / OW1 客户端 | 登录与运行游戏 | 单独获取，遵循其各自许可；本仓库不分发游戏本体 |
+| OpenWatch Launcher / OW1 客户端 | 登录与运行游戏 | 遵循其各自许可；游戏本体可通过上文磁力链接或百度网盘获取 |
 
 ---
 

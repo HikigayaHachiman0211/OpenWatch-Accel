@@ -13,16 +13,35 @@
 
 ---
 
-## 第一步：准备游戏本体（OW1 `1.74.0.0.104319`）
+## 第一步：下载并准备游戏本体（OW1 `1.74.0.0.104319`）
 
-本工具与便携包**均不含暴雪游戏客户端**，请自行获取原版 `1.74.0.0.104319` 客户端并解压到独立目录（例如 `D:\Overwatch1\OverwatchClient\`），确认存在核心文件：
+游戏本体约 25.8 GB，任选以下一种方式获取；也可以直接打开工具左侧 **「下载与安装」**，在页面里一键复制链接或打开百度网盘。
+
+### 方式一：磁力链接
+
+```text
+magnet:?xt=urn:btih:439c904fc7283b4f0e8cde3ad76dbbcb648798b9&dn=overwatch.-multi.-1.74.0.0.104319-dev-hackers.-7z&xl=27732738048&tr=http%3A%2F%2Fbt1.archive.org%3A6969%2Fannounce&tr=http%3A%2F%2Fbt2.archive.org%3A6969%2Fannounce&ws=
+```
+
+复制完整磁力后，使用迅雷、qBittorrent 等 BT 客户端下载；也可以粘贴到百度网盘「离线下载」或支持磁力离线下载的网盘。
+
+### 方式二：百度网盘
+
+- 分享文件夹：`Overwatch1`
+- 链接：<https://pan.baidu.com/s/1ju2f4l9CzIViwl-ExUzAgA?pwd=wk49>
+- 提取码：`wk49`
+
+### 下载完成后
+
+1. 用 7-Zip（便携包已内置 `7z解压工具\7z.exe`）把 `1.74.0.0.104319` 客户端解压到独立目录（例如 `D:\Overwatch1\OverwatchClient\`），确认存在核心文件：
 
 ```text
 OverwatchClient\Overwatch\_retail_\Overwatch.exe
 ```
 
-- 压缩包校验参考：`Overwatch.MULTi.1.74.0.0.104319-DevHackers.7z`，精确大小 `27,710,552,582` 字节，MD5 `a1bce8df5ca3b7f5ab21aed60b18257b`。
-- **懒人一键安装（`v2.3.0` 新增）**：下载完压缩包（即使后缀还带着 `.baiduyun.p.downloading`）后，直接打开本工具左侧 **「下载与安装」**，选好本地压缩包与独立解压目录，即可一键修复网盘后缀、检查磁盘空间、可选 MD5 校验、7z 带进度条解压并自动往 OpenWatch 启动器写好游戏路径与 `--tank_Region=US`！同时该页也支持 **一键加速下载最新版 OpenWatch 启动器** 与补齐缺失的加速运行组件。
+2. **懒人一键安装（`v2.3.0` 新增，`v2.3.1` 加入双通道下载）**：下载完压缩包（即使后缀还带着 `.baiduyun.p.downloading`）后，直接打开本工具左侧 **「下载与安装」**，选好本地压缩包与独立解压目录，即可一键修复网盘后缀、检查磁盘空间、可选 MD5 校验、7z 带进度条解压并自动往 OpenWatch 启动器写好游戏路径与 `--tank_Region=US`！同时该页也支持 **一键加速下载最新版 OpenWatch 启动器** 与补齐缺失的加速运行组件。
+
+> **校验参考**：已知基准包 `Overwatch.MULTi.1.74.0.0.104319-DevHackers.7z` 大小为 `27,710,552,582` 字节（约 `25.81 GiB`），MD5 为 `a1bce8df5ca3b7f5ab21aed60b18257b`。磁力链接里的 `xl=27732738048` 是种子声明的字节数，百度网盘分享内容以下载后的实际文件为准；若下载镜像的大小与向导内置基准不同，可直接用 7-Zip 解压（未改名的网盘文件可手动去掉 `.baiduyun.p.downloading` 后缀），并确认解压目录内存在上方的 `Overwatch.exe`。
 
 ---
 

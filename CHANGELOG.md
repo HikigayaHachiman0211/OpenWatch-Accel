@@ -2,6 +2,17 @@
 
 本项目按 **语义化版本号（`vX.Y.Z`）** 统一管理加速适配层（`accelerator_adapt`）与 Rust 桌面启动器（`ow_launcher_ui`）。
 
+## v2.3.1 — 2027-01-02
+
+### 游戏本体下载区改版（`ow_launcher_ui/src/main.rs`）
+- 「下载与安装」页的游戏本体区域改为直接提供两种下载方式：**磁力链接**（完整 URI 分四行展示，一键复制完整磁力）与 **百度网盘**（分享文件夹 `Overwatch1`，提取码 `wk49`；支持一键复制链接与提取码、单独复制提取码、直接打开百度网盘）。
+- 更新页面说明为「选择磁力或网盘下载 → 选入本地压缩包 → 后缀修复、校验、7z 解压 → 自动写入启动器路径与 `--tank_Region=US`」，并移除旧的下载限制说明。
+- 同步更新 `README.md`、`docs/QUICKSTART.md` 以及便携包内 `国服开玩指南（先看我）.md`、`小白极速开玩指南.md`、`README_给朋友先看.txt`，写入两种下载方式、提取码与下载后的校验提示。
+- 新增 `game_download_links_are_complete` 单元测试，校验页面展示的磁力分段可还原为完整 URI，并校验网盘链接与提取码一致。
+- 本版本同时包含尚未发布的 `v2.2.2`（雷神大厅延迟修正、可选启动器更新加速）与 `v2.3.0`（下载与一键安装中心）全部更新。
+
+---
+
 ## v2.3.0 — 2027-01-02
 
 ### 新增核心功能：下载与一键安装中心（`ow_launcher_ui/src/installer.rs`）
@@ -12,8 +23,7 @@
 - **缺失运行组件一键补齐**：
   - 实时检测 `Mihomo TUN`、便携 `Node.js`、绿色 `7-Zip`、`leigod-oss-core.exe` 与 `uu-cli.exe` 就绪状态；
   - 支持单点或一键自动补齐 `Mihomo`（`MetaCubeX/mihomo` `windows-amd64-compatible`，无代理时自动尝试国内镜像回退）、便携 `Node.js`（直连阿里官方镜像 `npmmirror.com/mirrors/node` 免代理满速）和官方 600 KB `7zr.exe`。
-- **本地 OW1 1.74 游戏包一键安装向导（100% 合规 BYO）**：
-  - 明确声明绝不内置任何暴雪游戏版权下载链接；
+- **本地 OW1 1.74 游戏包一键安装向导**：
   - 玩家选择本地压缩包后自动核对精确大小（`27,710,552,582` 字节）、一键修复百度网盘 `.baiduyun.p.downloading` 后缀、检测目标目录是否疑似 OW2 防误覆盖、调用 Win32 `GetDiskFreeSpaceExW` 检查至少 `29 GiB` 剩余磁盘空间；
   - 支持纯 Rust 流式 RFC 1321 **MD5 校验**（带进度条）与 `7z -bsp1` 实时进度解压，解压完毕自动定位 `Overwatch\_retail_\Overwatch.exe` 并自动把 `game` 与 `--tank_Region=US` 写入 `%LOCALAPPDATA%\OpenWatch\PlayerClient\settings.json`。
 - 补充 4 项纯 Rust 单元测试（SHA-256 / MD5 标准向量、Base64 与进度解析、OW2 路径拦截，全仓共 9/9 通过）。

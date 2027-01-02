@@ -48,6 +48,47 @@ const GITHUB_PROFILE_URL: &str = "https://github.com/HikigayaHachiman0211";
 const GITHUB_REPO_NAME: &str = "OpenWatch-Accel";
 const GITHUB_REPO_URL: &str = "https://github.com/HikigayaHachiman0211/OpenWatch-Accel";
 
+// OW1 1.74 游戏本体下载方式（磁力 + 百度网盘）
+const OW1_MAGNET_LINE_1: &str = "magnet:?xt=urn:btih:439c904fc7283b4f0e8cde3ad76dbbcb648798b9";
+const OW1_MAGNET_LINE_2: &str = "&dn=overwatch.-multi.-1.74.0.0.104319-dev-hackers.-7z&xl=27732738048";
+const OW1_MAGNET_LINE_3: &str = "&tr=http%3A%2F%2Fbt1.archive.org%3A6969%2Fannounce";
+const OW1_MAGNET_LINE_4: &str = "&tr=http%3A%2F%2Fbt2.archive.org%3A6969%2Fannounce&ws=";
+const OW1_MAGNET_URI: &str = concat!(
+    "magnet:?xt=urn:btih:439c904fc7283b4f0e8cde3ad76dbbcb648798b9",
+    "&dn=overwatch.-multi.-1.74.0.0.104319-dev-hackers.-7z&xl=27732738048",
+    "&tr=http%3A%2F%2Fbt1.archive.org%3A6969%2Fannounce",
+    "&tr=http%3A%2F%2Fbt2.archive.org%3A6969%2Fannounce&ws="
+);
+const OW1_PAN_URL: &str =
+    "https://pan.baidu.com/s/1ju2f4l9CzIViwl-ExUzAgA?pwd=wk49";
+const OW1_PAN_CODE: &str = "wk49";
+const OW1_PAN_SHARE_TEXT: &str = concat!(
+    "链接：https://pan.baidu.com/s/1ju2f4l9CzIViwl-ExUzAgA?pwd=wk49",
+    "\n提取码：wk49"
+);
+
+#[cfg(test)]
+mod download_link_tests {
+    use super::*;
+
+    #[test]
+    fn game_download_links_are_complete() {
+        assert_eq!(
+            format!(
+                "{}{}{}{}",
+                OW1_MAGNET_LINE_1, OW1_MAGNET_LINE_2, OW1_MAGNET_LINE_3, OW1_MAGNET_LINE_4
+            ),
+            OW1_MAGNET_URI
+        );
+        assert!(OW1_MAGNET_URI.starts_with("magnet:?xt=urn:btih:439c904fc7283b4f0e8cde3ad76dbbcb648798b9"));
+        assert!(OW1_MAGNET_URI.ends_with("&tr=http%3A%2F%2Fbt2.archive.org%3A6969%2Fannounce&ws="));
+        assert!(OW1_PAN_URL.ends_with("?pwd=wk49"));
+        assert_eq!(OW1_PAN_CODE, "wk49");
+        assert!(OW1_PAN_SHARE_TEXT.contains(OW1_PAN_URL));
+        assert!(OW1_PAN_SHARE_TEXT.contains(OW1_PAN_CODE));
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Dashboard,
@@ -94,6 +135,7 @@ enum Message {
     FixTankRegion,
     OpenGuideDoc,
     CopyText { label: String, value: String },
+    CopyDownloadText { label: &'static str, value: &'static str },
     OpenExternalUrl(String),
     ShowDisclaimerModal,
     AcceptDisclaimer,
@@ -360,7 +402,7 @@ impl App {
             install_pct: 0.0,
             install_detail: String::new(),
             install_logs: vec![
-                "就绪。支持一键加速下载最新版 OpenWatch 启动器、自动补齐缺失运行组件，以及合规的本地游戏包一键安装向导。".into()
+                "就绪。支持一键加速下载最新版 OpenWatch 启动器、自动补齐缺失运行组件，以及 OW1 1.74 游戏本体下载与本地游戏包一键安装向导。".into()
             ],
             install_cancel: Arc::new(AtomicBool::new(false)),
             install_tx,
@@ -948,6 +990,11 @@ impl App {
             Message::CopyText { label, value } => {
                 set_clipboard_text(&value);
                 self.toast = Some((format!("✓ 已复制 {}：{}", label, value), true));
+                Task::none()
+            }
+            Message::CopyDownloadText { label, value } => {
+                set_clipboard_text(value);
+                self.toast = Some((format!("✓ 已复制{}，可直接粘贴使用", label), true));
                 Task::none()
             }
             Message::OpenExternalUrl(url) => {
@@ -3041,7 +3088,7 @@ impl App {
                         weight: iced::font::Weight::Bold,
                         ..FONT_UI
                     }),
-                text("一键加速拉取最新版 OpenWatch 启动器、补齐缺失加速组件，以及合规的本地游戏压缩包一键安装")
+                text("一键加速拉取最新版 OpenWatch 启动器、补齐缺失加速组件，以及 OW1 1.74 游戏本体下载与本地游戏包一键安装")
                     .size(11.5)
                     .color(theme::TEXT_SECONDARY),
             ]
@@ -3326,7 +3373,7 @@ impl App {
         .padding([12, 14])
         .style(theme::card_style);
 
-        // Section 3: Compliant BYO Local OW1 Game Archive Installer Wizard
+        // Section 3: OW1 Game Download Links + Local Archive Installer Wizard
         let archive_status: Element<'_, Message> = if let Some(ref info) = self.game_archive_info {
             let mut st_row = row![
                 text(format!(
@@ -3446,13 +3493,133 @@ impl App {
             }
         }
 
+        let magnet_download_card = container(
+            column![
+                row![
+                    icons::svg_icon(icons::DOWNLOAD, 13.0, theme::CYAN),
+                    text("方式一：磁力链接")
+                        .size(12.5)
+                        .color(theme::TEXT_PRIMARY)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    container(
+                        text("BT / 迅雷 / qBittorrent")
+                            .size(10)
+                            .color(theme::CYAN)
+                    )
+                    .padding([2, 7])
+                    .style(theme::badge_style(
+                        theme::CYAN_BG,
+                        Color::from_rgba(0.220, 0.741, 0.973, 0.45),
+                    )),
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+                text(OW1_MAGNET_LINE_1)
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(theme::TEXT_SECONDARY),
+                text(OW1_MAGNET_LINE_2)
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(theme::TEXT_SECONDARY),
+                text(OW1_MAGNET_LINE_3)
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(theme::TEXT_SECONDARY),
+                text(OW1_MAGNET_LINE_4)
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(theme::TEXT_SECONDARY),
+                button(text("复制完整磁力链接").size(11.5))
+                    .padding([6, 12])
+                    .style(theme::amber_outline_button_style)
+                    .on_press(Message::CopyDownloadText {
+                        label: "磁力链接",
+                        value: OW1_MAGNET_URI,
+                    }),
+                text("复制后可在迅雷、qBittorrent 等 BT 客户端打开，或粘贴到支持离线下载的网盘。")
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill)
+        .padding([9, 12])
+        .style(theme::terminal_style);
+
+        let pan_download_card = container(
+            column![
+                row![
+                    icons::svg_icon(icons::GLOBE, 13.0, theme::AMBER_HI),
+                    text("方式二：百度网盘")
+                        .size(12.5)
+                        .color(theme::TEXT_PRIMARY)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    container(
+                        text(format!("提取码：{}", OW1_PAN_CODE))
+                            .size(10)
+                            .color(theme::AMBER_HI)
+                    )
+                    .padding([2, 7])
+                    .style(theme::badge_style(
+                        theme::AMBER_BG,
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45),
+                    )),
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+                text("分享文件夹：Overwatch1")
+                    .size(11)
+                    .color(theme::TEXT_SECONDARY),
+                text(OW1_PAN_URL)
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(theme::CYAN),
+                row![
+                    button(text("复制链接与提取码").size(11.5))
+                        .padding([6, 12])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::CopyDownloadText {
+                            label: "百度网盘链接与提取码",
+                            value: OW1_PAN_SHARE_TEXT,
+                        }),
+                    button(text("复制提取码").size(11.5))
+                        .padding([6, 12])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::CopyDownloadText {
+                            label: "百度网盘提取码",
+                            value: OW1_PAN_CODE,
+                        }),
+                    button(text("打开百度网盘").size(11.5))
+                        .padding([6, 12])
+                        .style(theme::amber_outline_button_style)
+                        .on_press(Message::OpenExternalUrl(OW1_PAN_URL.to_string())),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+                text("也可复制链接与提取码后，在百度网盘客户端中打开；下载完成后回到下方选择压缩包。")
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill)
+        .padding([9, 12])
+        .style(theme::terminal_style);
+
         let game_wizard_card = container(
             column![
                 row![
-                    icons::svg_icon(icons::SHIELD, 15.0, theme::AMBER_HI),
-                    text("三、本地 OW1 游戏压缩包一键安装向导（合规 BYO · 不内置版权下载源）")
+                    icons::svg_icon(icons::DOWNLOAD, 15.0, theme::CYAN),
+                    text("三、下载 OW1 1.74 游戏本体并一键安装")
                         .size(13)
-                        .color(theme::AMBER_HI)
+                        .color(theme::TEXT_PRIMARY)
                         .font(Font {
                             weight: iced::font::Weight::Semibold,
                             ..FONT_UI
@@ -3460,9 +3627,11 @@ impl App {
                 ]
                 .spacing(7)
                 .align_y(Vertical::Center),
-                text("出于版权与开源合规，本工具不提供也不内置暴雪游戏本体下载链接。你自行用网盘/迅雷下好 1.74 压缩包后，下面一键完成后缀修复、校验、解压并自动写好启动器路径与 --tank_Region=US。")
+                text("OW1 1.74 游戏本体（约 25.8 GB）可选下方磁力链接或百度网盘任一方式下载。下载完成后，在下面选入压缩包与独立解压目录，一键完成后缀修复、校验、7z 解压，并自动写好启动器路径与 --tank_Region=US。")
                     .size(11.5)
                     .color(theme::TEXT_SECONDARY),
+                magnet_download_card,
+                pan_download_card,
                 row![
                     text_input("点击右侧选择本地 OW1 1.74 压缩包（.7z / .baiduyun.p.downloading）", &self.game_archive_path)
                         .padding([7, 10])
