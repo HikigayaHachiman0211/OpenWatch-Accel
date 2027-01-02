@@ -2,6 +2,24 @@
 
 本项目按 **语义化版本号（`vX.Y.Z`）** 统一管理加速适配层（`accelerator_adapt`）与 Rust 桌面启动器（`ow_launcher_ui`）。
 
+## v2.3.0 — 2027-01-02
+
+### 新增核心功能：下载与一键安装中心（`ow_launcher_ui/src/installer.rs`）
+- **全新侧边栏页签「下载与安装」**（支持实时进度角标与可随时中止的后台流式任务），内置 **下载加速通道选择器**（`自动优选（代理 / 雷神 / 国内镜像）` / `仅走本机代理` / `仅走雷神专线 17894` / `直连 / 国内镜像`）。
+- **最新版 OpenWatch 启动器一键加速下载 / 更新**：
+  - 自动拉取并 Base64 解码官方 `latest.json` 清单，经选定加速通道流式下载带实时百分比进度条；
+  - 内置零依赖纯 Rust FIPS 180-4 **SHA-256 强制完整性校验**，校验通过后自动解压至 `OpenWatchLauncher-<version>\` 并置顶选中。
+- **缺失运行组件一键补齐**：
+  - 实时检测 `Mihomo TUN`、便携 `Node.js`、绿色 `7-Zip`、`leigod-oss-core.exe` 与 `uu-cli.exe` 就绪状态；
+  - 支持单点或一键自动补齐 `Mihomo`（`MetaCubeX/mihomo` `windows-amd64-compatible`，无代理时自动尝试国内镜像回退）、便携 `Node.js`（直连阿里官方镜像 `npmmirror.com/mirrors/node` 免代理满速）和官方 600 KB `7zr.exe`。
+- **本地 OW1 1.74 游戏包一键安装向导（100% 合规 BYO）**：
+  - 明确声明绝不内置任何暴雪游戏版权下载链接；
+  - 玩家选择本地压缩包后自动核对精确大小（`27,710,552,582` 字节）、一键修复百度网盘 `.baiduyun.p.downloading` 后缀、检测目标目录是否疑似 OW2 防误覆盖、调用 Win32 `GetDiskFreeSpaceExW` 检查至少 `29 GiB` 剩余磁盘空间；
+  - 支持纯 Rust 流式 RFC 1321 **MD5 校验**（带进度条）与 `7z -bsp1` 实时进度解压，解压完毕自动定位 `Overwatch\_retail_\Overwatch.exe` 并自动把 `game` 与 `--tank_Region=US` 写入 `%LOCALAPPDATA%\OpenWatch\PlayerClient\settings.json`。
+- 补充 4 项纯 Rust 单元测试（SHA-256 / MD5 标准向量、Base64 与进度解析、OW2 路径拦截，全仓共 9/9 通过）。
+
+---
+
 ## v2.2.2 — 2027-01-02
 
 ### 核心优化与新增功能

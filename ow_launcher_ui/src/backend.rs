@@ -712,6 +712,34 @@ pub fn run_ps_capture(script: &str) -> Result<String, String> {
     }
 }
 
+pub fn apply_game_path_and_tank_region(game_exe: &Path) -> Result<String, String> {
+    let gp = ps_quote(&game_exe.to_string_lossy());
+    let ps = format!(
+        r#"
+$dir = Join-Path $env:LOCALAPPDATA 'OpenWatch\PlayerClient'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$f = Join-Path $dir 'settings.json'
+if (Test-Path -LiteralPath $f) {{
+    $obj = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json
+}} else {{
+    $obj = [pscustomobject]@{{}}
+}}
+$obj | Add-Member -NotePropertyName 'game' -NotePropertyValue {gp} -Force
+$cur = ''
+if ($obj.PSObject.Properties['launchArgs'] -and $obj.launchArgs) {{ $cur = [string]$obj.launchArgs }}
+$fixed = $cur -replace '-\s+-tank_Region', '--tank_Region'
+if ($fixed -notmatch '--tank_Region=') {{
+    $fixed = if ([string]::IsNullOrWhiteSpace($fixed)) {{ '--tank_Region=US' }} else {{ ($fixed.Trim() + ' --tank_Region=US') }}
+}}
+$obj | Add-Member -NotePropertyName 'launchArgs' -NotePropertyValue $fixed -Force
+$json = $obj | ConvertTo-Json -Depth 10
+[IO.File]::WriteAllText($f, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+Write-Output $fixed
+"#
+    );
+    run_ps_capture(&ps).map(|s| s.trim().to_string())
+}
+
 pub fn apply_tank_region_fix() -> Result<String, String> {
     let ps = r#"
 $dir = Join-Path $env:LOCALAPPDATA 'OpenWatch\PlayerClient'

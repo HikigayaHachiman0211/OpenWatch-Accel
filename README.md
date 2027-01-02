@@ -10,7 +10,7 @@
 - **仓库地址**：https://github.com/HikigayaHachiman0211/OpenWatch-Accel
 - **作者主页**：https://github.com/HikigayaHachiman0211
 - **适用平台**：Windows 10 / 11 x64（静态链接零 VC++ 运行库依赖）
-- **当前版本**：`v2.2.2`（实测 OpenWatch Launcher `v1.0.19` / `v1.0.25`）· 更新日期：2027-01-02
+- **当前版本**：`v2.3.0`（实测 OpenWatch Launcher `v1.0.25`）· 更新日期：2027-01-02
 
 > 本项目为社区爱好者维护的第三方开源工具，与 Blizzard、网易 UU、雷神加速器、OpenWatch Launcher 官方均无隶属关系。仓库仅包含自有源码与文档，**绝不包含**游戏客户端本体、第三方闭源二进制、个人账号或节点凭据。
 
@@ -35,8 +35,12 @@
 
 - **纯内置 Mihomo TUN（零第三方代理前端）**：自 `v2.1.0` 起彻底移除 Netch 依赖，启动时自动创建仅路由社区服 `/32` IP 的独立虚拟网卡 `OWAccel`，不影响其他软件流量，按需支持顺带分流 OOPZ 代理端口（默认关闭）。
 - **现代战术风桌面控制台（Rust + `iced 0.14`）**：
-  - 左侧六标签导航：**加速与启动 / 诊断与测速 / 新手与区服 / 路径与环境 / 运行日志 / 关于项目**，内置专属应用图标与 Windows 11 原生文件/目录选择框（`rfd`）。
+  - 左侧七标签导航：**加速与启动 / 诊断与测速 / 下载与安装 / 新手与区服 / 路径与环境 / 运行日志 / 关于项目**，内置专属应用图标与 Windows 11 原生文件/目录选择框（`rfd`）。
   - **首次启动免责声明弹窗** + **全界面顶部常驻开源免费横幅**，关于页内置 GitHub 主页与项目仓库直达入口。
+- **下载与一键安装中心（`v2.3.0` 新增 · 100% 合规）**：
+  - **最新版 OpenWatch 启动器一键加速下载/更新**：自动解析官方 `latest.json`（`http://172.234.43.81/openwatch/latest.json`），支持在 **自动优选 / 本机代理 / 雷神专线（`17894`） / 直连或国内镜像** 间自由切换，实时进度条 + 内置纯 Rust **SHA-256 强制校验** + 自动解压就位。
+  - **缺失运行组件一键补齐**：针对从 GitHub Releases 仅下载单文件 EXE 的玩家，内置一键拉取官方 `Mihomo TUN`（支持代理/雷神/国内镜像回退）、阿里官方镜像 `npmmirror` 便携 `Node.js` 与官方 600 KB 绿色 `7zr.exe`。
+  - **本地 OW1 1.74 游戏包一键安装向导（合规 BYO）**：绝不内置任何暴雪版权下载链接；玩家选中自备 `.7z`（支持未改名 `.baiduyun.p.downloading`）后，自动核对精确大小、一键修复网盘后缀、防误覆盖 OW2 校验、检查 29 GiB 剩余空间、可选流式 MD5 校验，并调用 7z 带进度条解压后自动将 `Overwatch\_retail_\Overwatch.exe` 与 `--tank_Region=US` 写入 OpenWatch 启动器。
 - **智能中文报错诊断中心（`v2.2.0` 新增）**：
   - 自动联动解析 `%LOCALAPPDATA%\OpenWatch\PlayerClient\last-login-report.txt`、最新 `openwatch-join.log` 与本工具运行日志，并支持手动粘贴任意英文报错原文。
   - 内置 16+ 条真实社区服/加速器中文诊断规则（`casc:`、`--tank_Region` 缺失/错写、`signon` 通道被拒、`gameroute` UDP 无响应、非零退出码、完整性校验失败、`LEIGOD_*`、`UU_NOT_RUNNING` 等），附带 **一键修复按钮**（一键补全防黑屏参数、强制清理残留 `Overwatch.exe`、一键停加速等）与 **一键复制脱敏求助报告**（自动抹去 Windows 用户名、路径与登录账号）。
@@ -62,6 +66,7 @@ OpenWatch-Accel/
 ├─ ow_launcher_ui/                 # 一键启动器源码（Rust / iced 0.14）
 │  ├─ src/main.rs                  # 主界面、首次免责弹窗、诊断/测速/关于页、退游守卫与 --self-check
 │  ├─ src/diag.rs                  # 智能中文报错诊断引擎、8 路对局遥测、7 服并发测速与脱敏求助报告
+│  ├─ src/installer.rs             # 下载与一键安装中心（纯 Rust SHA-256/MD5、多通道加速下载、7z 安装向导）
 │  ├─ src/backend.rs               # 配置持久化、同级/上级启动器发现、区服映射、脚本调用
 │  ├─ src/icons.rs  src/theme.rs   # 内嵌 Lucide 风格 SVG 图标与暗色战术主题
 │  ├─ assets/                      # 专属应用图标（app_icon.ico / app_icon_256.png）

@@ -22,7 +22,7 @@ OverwatchClient\Overwatch\_retail_\Overwatch.exe
 ```
 
 - 压缩包校验参考：`Overwatch.MULTi.1.74.0.0.104319-DevHackers.7z`，精确大小 `27,710,552,582` 字节，MD5 `a1bce8df5ca3b7f5ab21aed60b18257b`。
-- 若用百度网盘下载后后缀仍带 `.baiduyun.p.downloading`，先退出网盘客户端，核对文件大小无误后手动删掉该后缀再用 7-Zip 解压。
+- **懒人一键安装（`v2.3.0` 新增）**：下载完压缩包（即使后缀还带着 `.baiduyun.p.downloading`）后，直接打开本工具左侧 **「下载与安装」**，选好本地压缩包与独立解压目录，即可一键修复网盘后缀、检查磁盘空间、可选 MD5 校验、7z 带进度条解压并自动往 OpenWatch 启动器写好游戏路径与 `--tank_Region=US`！同时该页也支持 **一键加速下载最新版 OpenWatch 启动器** 与补齐缺失的加速运行组件。
 
 ---
 

@@ -3,6 +3,7 @@
 mod backend;
 mod diag;
 mod icons;
+mod installer;
 mod theme;
 
 use backend::{
@@ -19,6 +20,12 @@ use diag::{
     ping_all_servers_concurrent, DiagItem, DiagSeverity, QuickFix, ServerPingResult,
     TelemetryReport,
 };
+use installer::{
+    default_game_extract_dir, disk_free_bytes, fix_baidu_downloading_suffix, inspect_game_archive,
+    is_potential_ow2_dir, scan_components, spawn_install_task, ComponentInventory,
+    DownloadChannel, GameArchiveInfo, InstallEvent, InstallTask, LauncherReleaseInfo,
+    DOWNLOAD_CHANNELS, EXPECTED_OW1_ARCHIVE_SIZE, MIN_EXTRACT_FREE_BYTES,
+};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     button, column, container, image, pick_list, row, scrollable, space, stack, text, text_input,
@@ -26,7 +33,9 @@ use iced::widget::{
 };
 use iced::{window, Color, Element, Font, Length, Padding, Size, Subscription, Task, Theme};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 const FONT_UI: Font = Font::with_name("Microsoft YaHei UI");
@@ -43,6 +52,7 @@ const GITHUB_REPO_URL: &str = "https://github.com/HikigayaHachiman0211/OpenWatch
 enum NavTab {
     Dashboard,
     Diagnostics,
+    Installer,
     Guide,
     Settings,
     Logs,
@@ -100,6 +110,15 @@ enum Message {
     CancelAutoStop,
     StopNowFromGuard,
     CountdownTick,
+    SelectDownloadChannel(DownloadChannel),
+    RunInstallTask(InstallTask),
+    CancelInstallTask,
+    PickGameArchive,
+    FixArchiveSuffix,
+    PickGameExtractDir,
+    ExtractDirChanged(String),
+    VerifyGameMd5,
+    ExtractGameArchiveClicked,
     SettingsFieldChanged(usize, String),
     SettingsPickFile(usize),
     SettingsPickFolder(usize),
@@ -157,6 +176,21 @@ struct App {
     app_icon_handle: image::Handle,
     worker_tx: Sender<WorkerEvent>,
     worker_rx: Receiver<WorkerEvent>,
+
+    // v2.3.0 Download & Install Center state
+    inventory: ComponentInventory,
+    dl_channel: DownloadChannel,
+    latest_release: Option<LauncherReleaseInfo>,
+    install_busy: bool,
+    install_pct: f32,
+    install_detail: String,
+    install_logs: Vec<String>,
+    install_cancel: Arc<AtomicBool>,
+    install_tx: Sender<InstallEvent>,
+    install_rx: Receiver<InstallEvent>,
+    game_archive_path: String,
+    game_archive_info: Option<GameArchiveInfo>,
+    game_extract_dir: String,
 }
 
 impl App {
@@ -252,6 +286,7 @@ impl App {
         let initial_tab = match start_tab.as_deref() {
             Some("about") => NavTab::About,
             Some("diag") | Some("diagnostics") => NavTab::Diagnostics,
+            Some("install") | Some("installer") | Some("download") => NavTab::Installer,
             Some("guide") => NavTab::Guide,
             Some("settings") => NavTab::Settings,
             Some("logs") => NavTab::Logs,
@@ -275,7 +310,10 @@ impl App {
         let with_launcher_update = cfg.with_launcher_update;
         let (diag_items, telemetry) = analyze_diagnostics(&initial_status, &logs, "");
 
+        let inventory = scan_components(&root, &cfg);
+        let default_extract = default_game_extract_dir(&root).to_string_lossy().to_string();
         let (worker_tx, worker_rx) = mpsc::channel();
+        let (install_tx, install_rx) = mpsc::channel();
         let mut app = Self {
             root: root.clone(),
             draft_cfg: cfg.clone(),
@@ -315,6 +353,21 @@ impl App {
             app_icon_handle: icons::app_icon_image_handle(),
             worker_tx,
             worker_rx,
+            inventory,
+            dl_channel: DownloadChannel::Auto,
+            latest_release: None,
+            install_busy: false,
+            install_pct: 0.0,
+            install_detail: String::new(),
+            install_logs: vec![
+                "就绪。支持一键加速下载最新版 OpenWatch 启动器、自动补齐缺失运行组件，以及合规的本地游戏包一键安装向导。".into()
+            ],
+            install_cancel: Arc::new(AtomicBool::new(false)),
+            install_tx,
+            install_rx,
+            game_archive_path: String::new(),
+            game_archive_info: None,
+            game_extract_dir: default_extract,
         };
         let mut tasks = vec![app.trigger_refresh()];
         if initial_tab == NavTab::Diagnostics {
@@ -337,15 +390,40 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![iced::time::every(Duration::from_secs(4)).map(|_| Message::PollTick)];
-        if self.busy {
+        if self.busy || self.install_busy {
             subs.push(
-                iced::time::every(Duration::from_millis(65)).map(|_| Message::DrainWorkerTick),
+                iced::time::every(Duration::from_millis(80)).map(|_| Message::DrainWorkerTick),
             );
         }
         if self.auto_stop_countdown.is_some() {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::CountdownTick));
         }
         Subscription::batch(subs)
+    }
+
+    fn start_install_job(&mut self, task: InstallTask, initial_detail: &str) {
+        if self.install_busy {
+            return;
+        }
+        self.install_busy = true;
+        self.install_pct = 0.0;
+        self.install_detail = initial_detail.to_string();
+        self.install_cancel = Arc::new(AtomicBool::new(false));
+        self.install_logs
+            .push(format!("[{}] {}", local_hms(), initial_detail));
+        if self.install_logs.len() > 200 {
+            let drain = self.install_logs.len() - 120;
+            self.install_logs.drain(0..drain);
+        }
+        spawn_install_task(
+            self.root.clone(),
+            self.cfg.clone(),
+            task,
+            self.dl_channel,
+            self.status.oopz_proxy_port,
+            self.install_cancel.clone(),
+            self.install_tx.clone(),
+        );
     }
 
     fn refresh_diagnostics(&mut self) {
@@ -645,6 +723,8 @@ impl App {
                 self.tab = tab;
                 if tab == NavTab::Settings {
                     self.draft_cfg = self.cfg.clone();
+                } else if tab == NavTab::Installer {
+                    self.inventory = scan_components(&self.root, &self.cfg);
                 } else if tab == NavTab::Diagnostics {
                     self.refresh_diagnostics();
                     if self.server_pings.is_empty() && !self.pinging_servers {
@@ -1006,6 +1086,115 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SelectDownloadChannel(ch) => {
+                self.dl_channel = ch;
+                Task::none()
+            }
+            Message::RunInstallTask(task) => {
+                let desc = match &task {
+                    InstallTask::CheckLauncherUpdate => "正在检查 OpenWatch 官方最新版本...",
+                    InstallTask::DownloadOpenWatchLauncher => "开始一键加速下载并校验最新版 OpenWatch 启动器...",
+                    InstallTask::DownloadMihomo => "开始下载官方 Mihomo TUN 核心...",
+                    InstallTask::DownloadPortableNode => "开始从国内官方镜像下载便携 Node.js...",
+                    InstallTask::Download7zr => "开始下载官方绿色 7zr.exe...",
+                    InstallTask::BootstrapAllMissing => "开始一键补齐全部缺失运行组件...",
+                    InstallTask::VerifyGameArchiveMd5 { .. } => "开始流式校验本地游戏包 MD5...",
+                    InstallTask::ExtractGameArchive { .. } => "开始 7z 解压游戏包并自动配置启动器...",
+                };
+                self.start_install_job(task, desc);
+                Task::none()
+            }
+            Message::CancelInstallTask => {
+                self.install_cancel.store(true, Ordering::Relaxed);
+                self.install_detail = "正在中止当前任务...".into();
+                Task::none()
+            }
+            Message::PickGameArchive => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_title("选择你下载好的 OW1 1.74 游戏压缩包（支持 .7z 或未改名 .downloading）")
+                    .set_directory(self.root.parent().unwrap_or(&self.root))
+                    .add_filter("游戏压缩包 / 网盘未改名文件", &["7z", "downloading", "td", "zip"])
+                    .add_filter("所有文件", &["*"])
+                    .pick_file()
+                {
+                    self.game_archive_path = p.to_string_lossy().to_string();
+                    match inspect_game_archive(&p) {
+                        Ok(info) => {
+                            self.game_archive_info = Some(info);
+                        }
+                        Err(e) => {
+                            self.game_archive_info = None;
+                            self.toast = Some((e, false));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::FixArchiveSuffix => {
+                let p = PathBuf::from(self.game_archive_path.trim());
+                match fix_baidu_downloading_suffix(&p) {
+                    Ok(renamed) => {
+                        self.game_archive_path = renamed.to_string_lossy().to_string();
+                        self.game_archive_info = inspect_game_archive(&renamed).ok();
+                        self.install_logs.push(format!(
+                            "[{}] [后缀修复] 已重命名为 {}",
+                            local_hms(),
+                            renamed.display()
+                        ));
+                        self.toast = Some(("✓ 已修复百度网盘下载后缀，可直接解压！".into(), true));
+                    }
+                    Err(e) => {
+                        self.toast = Some((e, false));
+                    }
+                }
+                Task::none()
+            }
+            Message::PickGameExtractDir => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_title("选择独立的 OW1 解压目录（请勿覆盖守望先锋 2 目录）")
+                    .set_directory(self.root.parent().unwrap_or(&self.root))
+                    .pick_folder()
+                {
+                    self.game_extract_dir = p.to_string_lossy().to_string();
+                }
+                Task::none()
+            }
+            Message::ExtractDirChanged(v) => {
+                self.game_extract_dir = v;
+                Task::none()
+            }
+            Message::VerifyGameMd5 => {
+                let p = PathBuf::from(self.game_archive_path.trim());
+                if !p.exists() {
+                    self.toast = Some(("请先选择本地 OW1 游戏压缩包".into(), false));
+                    return Task::none();
+                }
+                self.start_install_job(
+                    InstallTask::VerifyGameArchiveMd5 { archive: p },
+                    "正在流式计算 25.8 GB 游戏包 MD5（可随时中止）...",
+                );
+                Task::none()
+            }
+            Message::ExtractGameArchiveClicked => {
+                let archive = PathBuf::from(self.game_archive_path.trim());
+                let target_dir = PathBuf::from(self.game_extract_dir.trim());
+                if !archive.exists() {
+                    self.toast = Some(("请先选择本地 OW1 游戏压缩包".into(), false));
+                    return Task::none();
+                }
+                if self.game_extract_dir.trim().is_empty() {
+                    self.toast = Some(("请先选择独立的解压目标目录".into(), false));
+                    return Task::none();
+                }
+                self.start_install_job(
+                    InstallTask::ExtractGameArchive {
+                        archive,
+                        target_dir,
+                    },
+                    "准备校验空间并调用 7z 解压游戏包...",
+                );
+                Task::none()
+            }
             Message::SettingsFieldChanged(idx, val) => {
                 match idx {
                     0 => self.draft_cfg.launcher_path = val,
@@ -1146,6 +1335,59 @@ impl App {
                         }
                     }
                 }
+                while let Ok(iev) = self.install_rx.try_recv() {
+                    match iev {
+                        InstallEvent::Log(line) => {
+                            self.install_logs.push(format!("[{}] {}", local_hms(), line));
+                            if self.install_logs.len() > 200 {
+                                let drain = self.install_logs.len() - 120;
+                                self.install_logs.drain(0..drain);
+                            }
+                        }
+                        InstallEvent::Progress { pct, detail } => {
+                            self.install_pct = pct.clamp(0.0, 100.0);
+                            self.install_detail = detail;
+                        }
+                        InstallEvent::ReleaseChecked(info) => {
+                            self.latest_release = Some(info);
+                        }
+                        InstallEvent::ArchiveRenamed(p) => {
+                            self.game_archive_path = p.to_string_lossy().to_string();
+                            self.game_archive_info = inspect_game_archive(&p).ok();
+                        }
+                        InstallEvent::GameConfigured(exe) => {
+                            self.status.game_path = Some(exe.to_string_lossy().to_string());
+                            self.status.launch_args = Some("--tank_Region=US".into());
+                            self.log(format!(
+                                "[安装向导] 已自动配置游戏路径与防黑屏参数：{}",
+                                exe.display()
+                            ));
+                        }
+                        InstallEvent::Done { ok, summary } => {
+                            self.install_busy = false;
+                            if ok {
+                                self.install_pct = 100.0;
+                            }
+                            self.install_detail = summary.clone();
+                            self.inventory = scan_components(&self.root, &self.cfg);
+                            self.launchers = discover_launchers(&self.root, &self.cfg);
+                            if let Some(first) = self.launchers.first() {
+                                if first.path.exists() {
+                                    self.selected_launcher = Some(first.clone());
+                                }
+                            }
+                            self.toast = Some((
+                                if ok {
+                                    format!("✓ {}", summary)
+                                } else {
+                                    summary
+                                },
+                                ok,
+                            ));
+                            need_refresh = true;
+                        }
+                    }
+                }
                 if need_refresh {
                     self.refresh_diagnostics();
                     self.trigger_refresh()
@@ -1263,6 +1505,7 @@ impl App {
         let page: Element<'_, Message> = match self.tab {
             NavTab::Dashboard => self.view_dashboard(),
             NavTab::Diagnostics => self.view_diagnostics(),
+            NavTab::Installer => self.view_installer(),
             NavTab::Guide => self.view_guide(),
             NavTab::Settings => self.view_settings(),
             NavTab::Logs => self.view_logs(),
@@ -1411,9 +1654,19 @@ impl App {
             Some("正常".into())
         };
 
+        let miss_cnt = self.inventory.missing_downloadable_count();
+        let inst_badge = if self.install_busy {
+            Some(format!("{:.0}%", self.install_pct))
+        } else if miss_cnt > 0 {
+            Some(format!("缺 {}", miss_cnt))
+        } else {
+            Some("就绪".into())
+        };
+
         let nav_list = column![
             nav_item(NavTab::Dashboard, icons::ZAP, "加速与启动", None),
             nav_item(NavTab::Diagnostics, icons::RADAR, "诊断与测速", diag_badge),
+            nav_item(NavTab::Installer, icons::DOWNLOAD, "下载与安装", inst_badge),
             nav_item(NavTab::Guide, icons::COMPASS, "新手与区服", Some("7 服".into())),
             nav_item(NavTab::Settings, icons::SLIDERS, "路径与环境", None),
             nav_item(NavTab::Logs, icons::TERMINAL, "运行日志", log_count),
@@ -2768,6 +3021,547 @@ impl App {
         .into()
     }
 
+    fn view_installer(&self) -> Element<'_, Message> {
+        let ch_picker = pick_list(
+            &DOWNLOAD_CHANNELS[..],
+            Some(self.dl_channel),
+            Message::SelectDownloadChannel,
+        )
+        .width(Length::Fixed(275.0))
+        .padding([7, 10])
+        .text_size(12)
+        .style(theme::pick_list_style)
+        .menu_style(theme::pick_list_menu_style);
+
+        let header = row![
+            column![
+                text("下载与一键安装中心")
+                    .size(18)
+                    .font(Font {
+                        weight: iced::font::Weight::Bold,
+                        ..FONT_UI
+                    }),
+                text("一键加速拉取最新版 OpenWatch 启动器、补齐缺失加速组件，以及合规的本地游戏压缩包一键安装")
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            column![
+                text("下载加速通道").size(10.5).color(theme::TEXT_MUTED),
+                ch_picker,
+            ]
+            .spacing(3),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center);
+
+        // Live Progress Bar Card (shown while busy or after progress update)
+        let progress_card: Option<Element<'_, Message>> =
+            if self.install_busy || !self.install_detail.is_empty() {
+                let fill_w = (self.install_pct / 100.0 * 520.0).clamp(8.0, 520.0);
+                let fill_col = if self.install_busy {
+                    theme::AMBER_HI
+                } else if self.install_pct >= 99.9 {
+                    theme::GREEN_SOFT
+                } else {
+                    theme::CYAN
+                };
+                let bar = container(
+                    container(space::horizontal())
+                        .width(Length::Fixed(fill_w))
+                        .height(Length::Fixed(8.0))
+                        .style(theme::bar_fill_style(fill_col)),
+                )
+                .width(Length::Fixed(520.0))
+                .height(Length::Fixed(8.0))
+                .style(theme::bar_track_style);
+
+                let mut top_row = row![
+                    text(&self.install_detail)
+                        .size(12)
+                        .color(theme::TEXT_PRIMARY)
+                        .width(Length::Fill),
+                    text(format!("{:.0}%", self.install_pct))
+                        .size(12)
+                        .font(FONT_MONO)
+                        .color(fill_col),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center);
+
+                if self.install_busy {
+                    top_row = top_row.push(
+                        button(text("中止任务").size(11))
+                            .padding([4, 10])
+                            .style(theme::danger_button_style)
+                            .on_press(Message::CancelInstallTask),
+                    );
+                }
+
+                Some(
+                    container(column![top_row, bar].spacing(7))
+                        .width(Length::Fill)
+                        .padding([10, 14])
+                        .style(theme::banner_style)
+                        .into(),
+                )
+            } else {
+                None
+            };
+
+        // Section 1: OpenWatch Launcher Accelerated Downloader
+        let latest_desc = match &self.latest_release {
+            Some(r) => format!(
+                "官方最新：{}（{:.2} MB · 官方 SHA-256 强制校验）",
+                r.version,
+                r.size as f64 / 1048576.0
+            ),
+            None => "官方源：http://172.234.43.81/openwatch/latest.json（自动走代理/雷神专线加速下载 + SHA-256 校验）"
+                .into(),
+        };
+
+        let mut btn_check_rel = button(text("检查最新版").size(12))
+            .padding([8, 12])
+            .style(theme::secondary_button_style);
+        let mut btn_dl_launcher = button(
+            row![
+                icons::svg_icon(
+                    icons::DOWNLOAD,
+                    14.0,
+                    if self.install_busy {
+                        theme::TEXT_MUTED
+                    } else {
+                        theme::BG_CANVAS
+                    }
+                ),
+                text("一键加速下载最新版").size(12).font(Font {
+                    weight: iced::font::Weight::Bold,
+                    ..FONT_UI
+                }),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .padding([8, 14])
+        .style(theme::hero_button_style);
+
+        if !self.install_busy {
+            btn_check_rel =
+                btn_check_rel.on_press(Message::RunInstallTask(InstallTask::CheckLauncherUpdate));
+            btn_dl_launcher = btn_dl_launcher
+                .on_press(Message::RunInstallTask(InstallTask::DownloadOpenWatchLauncher));
+        }
+
+        let launcher_card = container(
+            row![
+                column![
+                    row![
+                        icons::svg_icon(icons::DOWNLOAD, 15.0, theme::AMBER_HI),
+                        text("一、最新版 OpenWatch 启动器一键加速下载 / 更新")
+                            .size(13)
+                            .color(theme::TEXT_PRIMARY)
+                            .font(Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..FONT_UI
+                            }),
+                    ]
+                    .spacing(7)
+                    .align_y(Vertical::Center),
+                    text(format!("本机当前：{}", self.inventory.launcher_label))
+                        .size(12)
+                        .color(if self.inventory.launcher_found {
+                            theme::GREEN_SOFT
+                        } else {
+                            theme::AMBER_HI
+                        }),
+                    text(latest_desc).size(11.5).color(theme::TEXT_SECONDARY),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                btn_check_rel,
+                btn_dl_launcher,
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(theme::card_style);
+
+        // Section 2: Runtime Components Bootstrapper
+        let miss_cnt = self.inventory.missing_downloadable_count();
+        let mut btn_boot_all = button(
+            text(if miss_cnt > 0 {
+                format!("一键补齐 {} 项缺失", miss_cnt)
+            } else {
+                "全部核心已就绪".into()
+            })
+            .size(12)
+            .font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..FONT_UI
+            }),
+        )
+        .padding([6, 12])
+        .style(if miss_cnt > 0 {
+            theme::amber_outline_button_style
+        } else {
+            theme::secondary_button_style
+        });
+        if !self.install_busy && miss_cnt > 0 {
+            btn_boot_all =
+                btn_boot_all.on_press(Message::RunInstallTask(InstallTask::BootstrapAllMissing));
+        }
+
+        let comp_row = |ready: bool,
+                        name: &'static str,
+                        desc: &'static str,
+                        action_lbl: &'static str,
+                        task_opt: Option<InstallTask>,
+                        external_url: Option<&'static str>| {
+            let (st_txt, st_col, st_bg, st_bd) = if ready {
+                (
+                    "已就绪",
+                    theme::GREEN_SOFT,
+                    theme::GREEN_BG,
+                    Color::from_rgba(0.133, 0.773, 0.369, 0.45),
+                )
+            } else {
+                (
+                    "缺失",
+                    theme::AMBER_HI,
+                    theme::AMBER_BG,
+                    Color::from_rgba(0.976, 0.620, 0.102, 0.45),
+                )
+            };
+
+            let mut act_btn = button(text(action_lbl).size(11))
+                .padding([5, 10])
+                .style(if ready {
+                    theme::secondary_button_style
+                } else {
+                    theme::amber_outline_button_style
+                });
+            if let Some(t) = task_opt {
+                if !self.install_busy {
+                    act_btn = act_btn.on_press(Message::RunInstallTask(t));
+                }
+            } else if let Some(u) = external_url {
+                act_btn = act_btn.on_press(Message::OpenExternalUrl(u.to_string()));
+            }
+
+            row![
+                container(text(st_txt).size(10).color(st_col))
+                    .width(Length::Fixed(52.0))
+                    .align_x(Horizontal::Center)
+                    .padding([2, 0])
+                    .style(theme::badge_style(st_bg, st_bd)),
+                text(name)
+                    .size(12.5)
+                    .color(theme::TEXT_PRIMARY)
+                    .width(Length::Fixed(155.0)),
+                text(desc)
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY)
+                    .width(Length::Fill),
+                act_btn,
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center)
+        };
+
+        let comps_card = container(
+            column![
+                row![
+                    icons::svg_icon(icons::PACKAGE, 15.0, theme::CYAN),
+                    text("二、加速运行组件一键补齐（适合单 EXE 玩家免手动找依赖）")
+                        .size(13)
+                        .color(theme::TEXT_PRIMARY)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                    space::horizontal(),
+                    btn_boot_all,
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+                comp_row(
+                    self.inventory.mihomo_ready,
+                    "Mihomo TUN 核心",
+                    "MetaCubeX 官方 windows-amd64-compatible（代理/雷神/国内镜像加速）",
+                    if self.inventory.mihomo_ready { "重新拉取" } else { "一键下载" },
+                    Some(InstallTask::DownloadMihomo),
+                    None,
+                ),
+                comp_row(
+                    self.inventory.node_ready,
+                    "便携 Node.js (LTS)",
+                    "直连阿里官方国内镜像 npmmirror.com（免代理满速，提取单文件 node.exe）",
+                    if self.inventory.node_portable { "重新拉取" } else { "一键下载" },
+                    Some(InstallTask::DownloadPortableNode),
+                    None,
+                ),
+                comp_row(
+                    self.inventory.seven_zip_path.is_some(),
+                    "绿色 7-Zip (7zr.exe)",
+                    "7-Zip 官方 600 KB 独立解压引擎，用于高速解压 25.8 GB OW1 .7z 包",
+                    if self.inventory.seven_zip_path.is_some() { "已检出" } else { "一键下载" },
+                    Some(InstallTask::Download7zr),
+                    None,
+                ),
+                comp_row(
+                    self.inventory.leigod_oss_ready && self.inventory.uu_cli_ready,
+                    "雷神核心 / UU 控制端",
+                    "随 Releases 完整便携包提供（leigod-oss-core.exe + uu-cli.exe）",
+                    "打开 Releases",
+                    None,
+                    Some("https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases"),
+                ),
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(theme::card_style);
+
+        // Section 3: Compliant BYO Local OW1 Game Archive Installer Wizard
+        let archive_status: Element<'_, Message> = if let Some(ref info) = self.game_archive_info {
+            let mut st_row = row![
+                text(format!(
+                    "已选文件：{:.2} GiB ({} 字节)",
+                    info.size_bytes as f64 / 1073741824.0,
+                    info.size_bytes
+                ))
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(if info.size_exact_match {
+                    theme::GREEN_SOFT
+                } else {
+                    theme::AMBER_HI
+                }),
+                container(
+                    text(if info.size_exact_match {
+                        "✓ 大小与原版 1.74 完全吻合"
+                    } else {
+                        "⚠ 与标准 27,710,552,582 字节不符"
+                    })
+                    .size(10.5)
+                    .color(if info.size_exact_match {
+                        theme::GREEN_SOFT
+                    } else {
+                        theme::AMBER_HI
+                    })
+                )
+                .padding([2, 7])
+                .style(theme::badge_style(
+                    if info.size_exact_match {
+                        theme::GREEN_BG
+                    } else {
+                        theme::AMBER_BG
+                    },
+                    if info.size_exact_match {
+                        Color::from_rgba(0.133, 0.773, 0.369, 0.45)
+                    } else {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                    }
+                )),
+                space::horizontal(),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center);
+
+            if info.needs_suffix_fix {
+                let mut btn_fix = button(text("一键修复网盘后缀 (.7z)").size(11))
+                    .padding([4, 10])
+                    .style(theme::amber_outline_button_style);
+                if !self.install_busy {
+                    btn_fix = btn_fix.on_press(Message::FixArchiveSuffix);
+                }
+                st_row = st_row.push(btn_fix);
+            }
+            st_row.into()
+        } else {
+            text(format!(
+                "支持选中原版 OW1 1.74 压缩包（标准大小 {} 字节 / 25.81 GiB），未改名的 .baiduyun.p.downloading 也可直接选入自动修复。",
+                EXPECTED_OW1_ARCHIVE_SIZE
+            ))
+            .size(11.5)
+            .color(theme::TEXT_MUTED)
+            .into()
+        };
+
+        let target_p = Path::new(self.game_extract_dir.trim());
+        let ow2_danger = !self.game_extract_dir.trim().is_empty() && is_potential_ow2_dir(target_p);
+        let free_hint: Element<'_, Message> = if ow2_danger {
+            text("⚠ 警告：目标路径疑似守望先锋 2 目录，请务必换一个独立目录避免覆盖 OW2！")
+                .size(11.5)
+                .color(theme::RED_SOFT)
+                .into()
+        } else if let Some(free) = disk_free_bytes(target_p) {
+            let ok = free >= MIN_EXTRACT_FREE_BYTES;
+            text(format!(
+                "目标磁盘剩余可用：{:.1} GiB（解压 25.8 GB 游戏本体至少需 29 GiB{}）",
+                free as f64 / 1073741824.0,
+                if ok { " · 空间充足" } else { " · ⚠ 空间不足" }
+            ))
+            .size(11.5)
+            .color(if ok { theme::GREEN_SOFT } else { theme::RED_SOFT })
+            .into()
+        } else {
+            text("提示：解压目标请与守望先锋 2 目录完全分开存放。").size(11.5).color(theme::TEXT_MUTED).into()
+        };
+
+        let has_archive = !self.game_archive_path.trim().is_empty();
+        let mut btn_md5 = button(text("完整 MD5 校验（可选）").size(12))
+            .padding([8, 12])
+            .style(theme::secondary_button_style);
+        let mut btn_extract = button(
+            row![
+                icons::svg_icon(
+                    icons::PACKAGE,
+                    14.0,
+                    if self.install_busy || !has_archive || ow2_danger {
+                        theme::TEXT_MUTED
+                    } else {
+                        theme::BG_CANVAS
+                    }
+                ),
+                text("一键 7z 解压并自动配置启动器").size(12.5).font(Font {
+                    weight: iced::font::Weight::Bold,
+                    ..FONT_UI
+                }),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .padding([8, 16])
+        .style(theme::hero_button_style);
+
+        if !self.install_busy && has_archive {
+            btn_md5 = btn_md5.on_press(Message::VerifyGameMd5);
+            if !ow2_danger {
+                btn_extract = btn_extract.on_press(Message::ExtractGameArchiveClicked);
+            }
+        }
+
+        let game_wizard_card = container(
+            column![
+                row![
+                    icons::svg_icon(icons::SHIELD, 15.0, theme::AMBER_HI),
+                    text("三、本地 OW1 游戏压缩包一键安装向导（合规 BYO · 不内置版权下载源）")
+                        .size(13)
+                        .color(theme::AMBER_HI)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..FONT_UI
+                        }),
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+                text("出于版权与开源合规，本工具不提供也不内置暴雪游戏本体下载链接。你自行用网盘/迅雷下好 1.74 压缩包后，下面一键完成后缀修复、校验、解压并自动写好启动器路径与 --tank_Region=US。")
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+                row![
+                    text_input("点击右侧选择本地 OW1 1.74 压缩包（.7z / .baiduyun.p.downloading）", &self.game_archive_path)
+                        .padding([7, 10])
+                        .size(12)
+                        .style(theme::text_input_style),
+                    button(text("选择压缩包...").size(12))
+                        .padding([7, 12])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::PickGameArchive),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+                archive_status,
+                row![
+                    text_input("独立解压目标目录（切勿选 OW2 目录）", &self.game_extract_dir)
+                        .on_input(Message::ExtractDirChanged)
+                        .padding([7, 10])
+                        .size(12)
+                        .style(theme::text_input_style),
+                    button(text("选择目录...").size(12))
+                        .padding([7, 12])
+                        .style(theme::secondary_button_style)
+                        .on_press(Message::PickGameExtractDir),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+                free_hint,
+                row![btn_extract, btn_md5, space::horizontal()]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(theme::card_style);
+
+        // Compact Installer Log Box
+        let mut log_col = column![].spacing(3);
+        let start = self.install_logs.len().saturating_sub(25);
+        for l in &self.install_logs[start..] {
+            log_col = log_col.push(
+                text(l)
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(log_line_color(l)),
+            );
+        }
+        let log_box = container(
+            column![
+                text("下载与安装日志").size(11.5).color(theme::TEXT_MUTED),
+                log_col,
+            ]
+            .spacing(5),
+        )
+        .width(Length::Fill)
+        .padding([9, 12])
+        .style(theme::terminal_style);
+
+        let mut content = column![header].spacing(10);
+        if let Some((ref t_msg, ok)) = self.toast {
+            content = content.push(
+                container(
+                    text(t_msg)
+                        .size(12)
+                        .color(if ok { theme::GREEN_SOFT } else { theme::AMBER_HI }),
+                )
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(theme::badge_style(
+                    if ok { theme::GREEN_BG } else { theme::AMBER_BG },
+                    if ok {
+                        Color::from_rgba(0.133, 0.773, 0.369, 0.45)
+                    } else {
+                        Color::from_rgba(0.976, 0.620, 0.102, 0.45)
+                    },
+                )),
+            );
+        }
+        if let Some(pcard) = progress_card {
+            content = content.push(pcard);
+        }
+        content = content
+            .push(launcher_card)
+            .push(comps_card)
+            .push(game_wizard_card)
+            .push(log_box);
+
+        scrollable(content.padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 0.0,
+        }))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
     fn view_guide(&self) -> Element<'_, Message> {
         let header = row![
             column![
@@ -3307,7 +4101,7 @@ impl App {
                                 weight: iced::font::Weight::Bold,
                                 ..FONT_UI
                             }),
-                        container(text("v2.2.2").size(11).color(theme::AMBER_HI))
+                        container(text("v2.3.0").size(11).color(theme::AMBER_HI))
                             .padding([2, 8])
                             .style(theme::badge_style(
                                 theme::AMBER_BG,
