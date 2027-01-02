@@ -2,6 +2,20 @@
 
 本项目按 **语义化版本号（`vX.Y.Z`）** 统一管理加速适配层（`accelerator_adapt`）与 Rust 桌面启动器（`ow_launcher_ui`）。
 
+## v2.2.2 — 2027-01-02
+
+### 核心优化与新增功能
+- **修正雷神加速下 OpenWatch 启动器延迟虚高（`accelerator_adapt/tools/leigod_lobby_warm.mjs`）**：
+  - 定位根因：`OpenWatchLauncher.exe` 的 `jamhandshake.lobbyRoundTrip` 在 `DialContext` 返回后才调用 `time.Now()` 计时，而通用 TUN 会先在 `0.2 ms` 内本地回假 `SYN-ACK`，把雷神 TCP 建连握手（`~65~80 ms`）叠加进了大厅测速窗口，导致游戏内稳 `40+ ms` 但启动器显示 `110~120 ms`。
+  - 新增仅作用于 TCP `13724/13726` 的事件驱动预建连桥接（`127.0.0.1:17896 -> 17894`），启动器探测 `13726` 时并发预建 `13724` 隧道并按启动器自身 5 秒刷新节拍提前 `~0.9s` 备连（2.4s 未使用自动销毁停表，零空闲连接；全部对局 UDP `13730` 与语音流量仍直连 `17894` 零额外跳转）；内置 `--selftest` 实测消除 ~85 ms 握手虚高。
+  - 同步升级本工具「诊断与测速」7 服雷达（`ow_launcher_ui/src/diag.rs`）：当 `OWAccel` TUN 开启时对当前加速区服直走上游 SOCKS5 实测并标 `加速实测`，避免被 TUN 假 `SYN-ACK` 误报 `1 ms`。
+- **新增可选开关「加速启动器更新」（`-WithLauncherUpdate` / `with_launcher_update`）**：
+  - 主控台切换为清晰 2×2 开关网格，新增默认关闭、持久化保存的 **「加速启动器更新」** 开关。
+  - 自动覆盖官方更新源 `172.234.43.81`（`http://172.234.43.81/openwatch`）及 `%LOCALAPPDATA%\OpenWatch\PlayerClient\synced-servers.json` 动态解析的 `origin` 主机。
+  - **多模式智能路由**：外服加速下直接将更新源 TCP `80/443` 纳入雷神/加速专线（免 Clash 也可提速）；国服 BGP 加速下若本机检测到代理端口（如 Clash `7897`）优先走本机代理；直连模式下启动 `OpenWatchLauncher.exe` 自动注入 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量（Go `selfupdate` 走代理下载，游戏连接不受影响）。
+
+---
+
 ## v2.2.1 — 2027-01-02
 
 ### 体验与透明度改进（UU 底层 UDP 限制显眼提示 & 优先推荐雷神）

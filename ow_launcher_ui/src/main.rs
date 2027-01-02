@@ -9,7 +9,8 @@ use backend::{
     apply_tank_region_fix, collect_status, detect_leigod_log_dir, detect_node_exe, detect_uu_dir,
     discover_launchers, is_elevated, join_log_root, local_hms, open_path, open_url,
     read_player_client_settings, region_by_key, region_short_name, relaunch_as_admin,
-    set_clipboard_text, spawn_accel_worker, spawn_standalone_doctor_worker, workspace_root,
+    set_clipboard_text, spawn_accel_worker, spawn_launcher_with_proxy,
+    spawn_standalone_doctor_worker, workspace_root,
     AccelMode, LauncherOption, RegionOption, StatusSnapshot, UserConfig, WorkerEvent,
     GUIDE_SERVERS, REGIONS,
 };
@@ -70,6 +71,7 @@ enum Message {
     BrowseLauncher,
     ToggleAutoFollow(bool),
     ToggleAutoStop(bool),
+    ToggleLauncherUpdate(bool),
     ToggleOopz(bool),
     StartClicked { open_launcher: bool },
     StopClicked,
@@ -126,6 +128,7 @@ struct App {
     mode: AccelMode,
     auto_follow_server: bool,
     auto_stop_on_exit: bool,
+    with_launcher_update: bool,
     with_oopz: bool,
     busy: bool,
     refreshing: bool,
@@ -269,6 +272,7 @@ impl App {
         };
         let show_disclaimer = force_disclaimer || !cfg.disclaimer_accepted;
         let auto_stop_on_exit = cfg.auto_stop_on_exit;
+        let with_launcher_update = cfg.with_launcher_update;
         let (diag_items, telemetry) = analyze_diagnostics(&initial_status, &logs, "");
 
         let (worker_tx, worker_rx) = mpsc::channel();
@@ -286,6 +290,7 @@ impl App {
             mode: initial_mode,
             auto_follow_server: true,
             auto_stop_on_exit,
+            with_launcher_update,
             with_oopz: false,
             busy: false,
             refreshing: false,
@@ -355,9 +360,25 @@ impl App {
             return Task::none();
         }
         self.pinging_servers = true;
+        let active_region = if self.status.mihomo_tun_up {
+            self.status.active_region.clone()
+        } else {
+            None
+        };
+        let accel_socks_port = if self.status.mihomo_tun_up {
+            match self.status.active_provider.as_deref() {
+                Some("leigod") => Some(17894),
+                Some("uu") => Some(17895),
+                _ => None,
+            }
+        } else {
+            None
+        };
         Task::perform(
             async move {
-                let handle = std::thread::spawn(ping_all_servers_concurrent);
+                let handle = std::thread::spawn(move || {
+                    ping_all_servers_concurrent(active_region, accel_socks_port)
+                });
                 handle.join().unwrap_or_default()
             },
             Message::ServerPingsLoaded,
@@ -419,9 +440,45 @@ impl App {
                 return;
             }
             if self.mode == AccelMode::Direct {
-                open_path(&sel.path);
-                self.log(format!("直连模式：已启动 {}", sel.path.display()));
-                self.toast = Some(("已打开 OpenWatch 启动器（直连模式）".into(), true));
+                if self.with_launcher_update {
+                    if let Some(p) = self.status.oopz_proxy_port {
+                        match spawn_launcher_with_proxy(&sel.path, Some(p)) {
+                            Ok(()) => {
+                                self.log(format!(
+                                    "[更新加速] 直连模式已为启动器注入本机代理 http://127.0.0.1:{}（仅加速更新下载，游戏仍直连）: {}",
+                                    p,
+                                    sel.path.display()
+                                ));
+                                self.toast = Some((
+                                    format!("已打开启动器（更新走本机代理 {}，游戏直连）", p),
+                                    true,
+                                ));
+                            }
+                            Err(e) => {
+                                open_path(&sel.path);
+                                self.log(format!(
+                                    "[更新加速] 注入代理启动失败（{}），已普通启动: {}",
+                                    e,
+                                    sel.path.display()
+                                ));
+                            }
+                        }
+                    } else {
+                        open_path(&sel.path);
+                        self.log(format!(
+                            "直连模式：已启动 {}（未检测到本机代理端口；如需加速启动器更新请开启 Clash 等本机代理或切用雷神外服）",
+                            sel.path.display()
+                        ));
+                        self.toast = Some((
+                            "已打开启动器（未检测到本机代理，更新暂走直连）".into(),
+                            false,
+                        ));
+                    }
+                } else {
+                    open_path(&sel.path);
+                    self.log(format!("直连模式：已启动 {}", sel.path.display()));
+                    self.toast = Some(("已打开 OpenWatch 启动器（直连模式）".into(), true));
+                }
                 return;
             }
             launch_target = Some(sel.path.clone());
@@ -513,6 +570,11 @@ impl App {
         ];
         if self.with_oopz {
             args.push("-WithOopz".into());
+        }
+        if self.with_launcher_update {
+            args.push("-WithLauncherUpdate".into());
+        }
+        if self.with_oopz || self.with_launcher_update {
             if let Some(p) = self.status.oopz_proxy_port {
                 args.push("-OopzProxyPort".into());
                 args.push(p.to_string());
@@ -560,6 +622,11 @@ impl App {
         ];
         if self.with_oopz {
             args.push("-WithOopz".into());
+        }
+        if self.with_launcher_update {
+            args.push("-WithLauncherUpdate".into());
+        }
+        if self.with_oopz || self.with_launcher_update {
             if let Some(p) = self.status.oopz_proxy_port {
                 args.push("-OopzProxyPort".into());
                 args.push(p.to_string());
@@ -650,6 +717,18 @@ impl App {
                     self.log("[退游守卫] 已关闭 60 秒自动停止：退游后仅做文字提醒，不自动断加速。");
                 } else {
                     self.log("[退游守卫] 已开启：检测到 Overwatch.exe 退出后 60 秒自动停止加速并暂停雷神计时。");
+                }
+                Task::none()
+            }
+            Message::ToggleLauncherUpdate(v) => {
+                self.with_launcher_update = v;
+                self.cfg.with_launcher_update = v;
+                self.draft_cfg.with_launcher_update = v;
+                let _ = self.cfg.save(&self.root);
+                if v {
+                    self.log("[更新加速] 已开启：下次开启加速时将自动加速 OpenWatch 启动器更新源（172.234.43.81:80/443）；直连模式将自动走本机代理。");
+                } else {
+                    self.log("[更新加速] 已关闭：启动器更新恢复直连。");
                 }
                 Task::none()
             }
@@ -976,6 +1055,7 @@ impl App {
                     oopz_proxy_port: self.draft_cfg.oopz_proxy_port.trim().to_string(),
                     disclaimer_accepted: self.cfg.disclaimer_accepted,
                     auto_stop_on_exit: self.cfg.auto_stop_on_exit,
+                    with_launcher_update: self.cfg.with_launcher_update,
                 };
                 match cleaned.save(&self.root) {
                     Ok(()) => {
@@ -997,6 +1077,7 @@ impl App {
                 self.draft_cfg = UserConfig {
                     disclaimer_accepted: self.cfg.disclaimer_accepted,
                     auto_stop_on_exit: self.cfg.auto_stop_on_exit,
+                    with_launcher_update: self.cfg.with_launcher_update,
                     ..UserConfig::default()
                 };
                 self.toast = Some(("已清空所有路径，点击「保存并刷新」即可恢复全自动检测".into(), true));
@@ -1812,6 +1893,20 @@ impl App {
             Some(p) => format!("加速 OOPZ (代理 {})", p),
             None => "加速 OOPZ (未检测到代理)".to_string(),
         };
+        let is_domestic = matches!(self.selected_region.key, "sh" | "cn");
+        let upd_lbl = if self.mode == AccelMode::Direct {
+            match self.status.oopz_proxy_port {
+                Some(p) => format!("加速启动器更新 (本机代理 {})", p),
+                None => "加速启动器更新 (需雷神或本机代理)".to_string(),
+            }
+        } else if is_domestic {
+            match self.status.oopz_proxy_port {
+                Some(p) => format!("加速启动器更新 (本机代理 {})", p),
+                None => "加速启动器更新 (经加速通道)".to_string(),
+            }
+        } else {
+            "加速启动器更新 (经雷神/加速专线)".to_string()
+        };
 
         let config_card = container(
             column![
@@ -1838,34 +1933,59 @@ impl App {
                     .width(Length::FillPortion(5)),
                 ]
                 .spacing(12),
-                row![
-                    toggler(self.auto_follow_server)
-                        .label("自动跟随启动器换服")
-                        .text_size(12)
-                        .size(18)
-                        .spacing(8)
-                        .style(theme::toggler_style(theme::GREEN))
-                        .on_toggle(Message::ToggleAutoFollow),
-                    space::horizontal(),
-                    toggler(self.auto_stop_on_exit)
-                        .label("退游 60s 自动停雷神")
-                        .text_size(12)
-                        .size(18)
-                        .spacing(8)
-                        .style(theme::toggler_style(theme::AMBER))
-                        .on_toggle(Message::ToggleAutoStop),
-                    space::horizontal(),
-                    toggler(self.with_oopz)
-                        .label(oopz_lbl)
-                        .text_size(12)
-                        .size(18)
-                        .spacing(8)
-                        .style(theme::toggler_style(theme::CYAN))
-                        .on_toggle(Message::ToggleOopz),
+                column![
+                    row![
+                        container(
+                            toggler(self.auto_follow_server)
+                                .label("自动跟随启动器换服")
+                                .text_size(12)
+                                .size(18)
+                                .spacing(8)
+                                .style(theme::toggler_style(theme::GREEN))
+                                .on_toggle(Message::ToggleAutoFollow),
+                        )
+                        .width(Length::FillPortion(1)),
+                        container(
+                            toggler(self.auto_stop_on_exit)
+                                .label("退游 60s 自动停雷神")
+                                .text_size(12)
+                                .size(18)
+                                .spacing(8)
+                                .style(theme::toggler_style(theme::AMBER))
+                                .on_toggle(Message::ToggleAutoStop),
+                        )
+                        .width(Length::FillPortion(1)),
+                    ]
+                    .spacing(12)
+                    .align_y(Vertical::Center),
+                    row![
+                        container(
+                            toggler(self.with_launcher_update)
+                                .label(upd_lbl)
+                                .text_size(12)
+                                .size(18)
+                                .spacing(8)
+                                .style(theme::toggler_style(theme::CYAN))
+                                .on_toggle(Message::ToggleLauncherUpdate),
+                        )
+                        .width(Length::FillPortion(1)),
+                        container(
+                            toggler(self.with_oopz)
+                                .label(oopz_lbl)
+                                .text_size(12)
+                                .size(18)
+                                .spacing(8)
+                                .style(theme::toggler_style(theme::CYAN))
+                                .on_toggle(Message::ToggleOopz),
+                        )
+                        .width(Length::FillPortion(1)),
+                    ]
+                    .spacing(12)
+                    .align_y(Vertical::Center),
                 ]
-                .align_y(Vertical::Center),
+                .spacing(8),
             ]
-            .spacing(12),
+            .spacing(10),
         )
         .width(Length::Fill)
         .padding([12, 14])
@@ -2369,6 +2489,16 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Vertical::Center);
+                if p.via_accel {
+                    left_info = left_info.push(
+                        container(text("加速实测").size(10).color(theme::AMBER_HI))
+                            .padding([2, 6])
+                            .style(theme::badge_style(
+                                theme::AMBER_BG,
+                                Color::from_rgba(0.976, 0.620, 0.102, 0.45),
+                            )),
+                    );
+                }
                 if is_best {
                     left_info = left_info.push(
                         container(text("最快推荐").size(10).color(theme::GREEN_SOFT))
@@ -3177,7 +3307,7 @@ impl App {
                                 weight: iced::font::Weight::Bold,
                                 ..FONT_UI
                             }),
-                        container(text("v2.2.1").size(11).color(theme::AMBER_HI))
+                        container(text("v2.2.2").size(11).color(theme::AMBER_HI))
                             .padding([2, 8])
                             .style(theme::badge_style(
                                 theme::AMBER_BG,

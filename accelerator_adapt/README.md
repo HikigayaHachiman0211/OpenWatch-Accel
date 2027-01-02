@@ -50,7 +50,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $acc -Action doctor -Region 
 & $acc -Action stop -Provider all
 ```
 
-常用可选参数：`-LeigodDir`、`-UuDir`、`-NodeExe`、`-GameExe`、`-WithOopz`、`-OopzProxyPort`、`-LeigodLineId`、`-TunStack mixed|system|gvisor`。
+常用可选参数：`-LeigodDir`、`-UuDir`、`-NodeExe`、`-GameExe`、`-WithLauncherUpdate`、`-WithOopz`、`-OopzProxyPort`、`-LeigodLineId`、`-TunStack mixed|system|gvisor`。
 
 ## 目录组件
 
@@ -66,6 +66,7 @@ accelerator_adapt/
 ├─ scripts/OpenWatchAccel.ps1  主控制器（必须保持 UTF-8 with BOM）
 ├─ tools/
 │  ├─ leigod_cloud_node.mjs    雷神云端选线、节点申请、暂停与 --selftest
+│  ├─ leigod_lobby_warm.mjs    事件驱动 TCP 13724/13726 预建连桥（消除启动器延迟虚高）与 --selftest
 │  ├─ leigod_extract_node.py   旧版 SDK 内存兜底提取器（可选）
 │  ├─ uu_socks_bridge.mjs      SOCKS5 → UU local_proxy 动态进程追踪桥
 │  ├─ uu_tunnel_probe.mjs      UU 隧道 TCP/TLS 真实转发探针
@@ -77,6 +78,8 @@ accelerator_adapt/
 ## 关键实现与安全边界
 
 - **动态 IP 自动发现**：自动解码 `%LOCALAPPDATA%\OpenWatch\PlayerClient\synced-servers.json`、读取 `settings.json` 当前选服并扫描 `openwatch-join.log` 中的 `[route]` / `[voice]` / `[lobby-filter]` 记录，兼容多 IP 分离（如美东 Glorp 对局 UDP IP）和新增自定义社区服。
+- **启动器延迟虚高修正（`leigod_lobby_warm.mjs`）**：Mihomo 仅把目标服 TCP `13724/13726` 导向本地 `127.0.0.1:17896 -> 17894` 消除 TUN 提前本地回假 `SYN-ACK` 导致的雷神握手计时叠加；全部对局 UDP `13730`、语音及 `5222/13729` 仍直走 `17894` 零额外跳转。
+- **可选启动器更新加速（`-WithLauncherUpdate`）**：自动纳入 `172.234.43.81` 及 `synced-servers.json` 中 `origin` 的 TCP `80/443`（外服走加速专线，国服 BGP 下优先借用本机代理端口）。
 - **多目标探针自动回退**：国内 `sh` / `cn` 探针依次检测 `150.158.106.142` 与 `43.249.194.61`，任一在线即可通过验证，不因某一社区服临时维护而阻断启动。
 - **防回环保护**：UU TCP-only 模式下自动绑定物理网卡作为 `OW-DIRECT` 出接口并放行 `PROCESS-NAME,node.exe`，防止启动器直连透传回环进 `OWAccel`。
 - **隐私与凭据**：节点短时凭据通过环境变量传递给 `leigod-oss-core.exe`（不进命令行），停止时立即删除 `state\leigod-node.json` 与桥接日志；所有账号登录均在官方客户端内完成。

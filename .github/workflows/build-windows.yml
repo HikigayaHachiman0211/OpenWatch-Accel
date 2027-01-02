@@ -37,6 +37,8 @@ jobs:
           }
           node accelerator_adapt/tools/leigod_cloud_node.mjs --selftest
           if ($LASTEXITCODE -ne 0) { $failed = $true }
+          node accelerator_adapt/tools/leigod_lobby_warm.mjs --selftest
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
           $tokens = $null
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile(

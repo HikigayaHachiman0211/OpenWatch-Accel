@@ -144,6 +144,25 @@ pub fn open_path(path: &Path) {
     }
 }
 
+pub fn spawn_launcher_with_proxy(exe: &Path, proxy_port: Option<u16>) -> Result<(), String> {
+    let Some(port) = proxy_port else {
+        open_path(exe);
+        return Ok(());
+    };
+    let proxy_url = format!("http://127.0.0.1:{}", port);
+    let mut cmd = Command::new(exe);
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.env("HTTP_PROXY", &proxy_url)
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("http_proxy", &proxy_url)
+        .env("https_proxy", &proxy_url)
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost");
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub fn open_url(url: &str) {
     let op = wide("open");
     let target = wide(url);
@@ -356,6 +375,7 @@ pub struct UserConfig {
     pub oopz_proxy_port: String,
     pub disclaimer_accepted: bool,
     pub auto_stop_on_exit: bool,
+    pub with_launcher_update: bool,
 }
 
 impl Default for UserConfig {
@@ -369,6 +389,7 @@ impl Default for UserConfig {
             oopz_proxy_port: String::new(),
             disclaimer_accepted: false,
             auto_stop_on_exit: true,
+            with_launcher_update: false,
         }
     }
 }
@@ -396,12 +417,14 @@ impl UserConfig {
             auto_stop_on_exit: json_str_field(&text, "auto_stop_on_exit")
                 .map(|v| !v.eq_ignore_ascii_case("false"))
                 .unwrap_or(true),
+            with_launcher_update: json_str_field(&text, "with_launcher_update")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         }
     }
 
     pub fn save(&self, root: &Path) -> Result<(), String> {
         let json = format!(
-            "{{\n  \"launcher_path\": \"{}\",\n  \"game_path\": \"{}\",\n  \"leigod_path\": \"{}\",\n  \"uu_path\": \"{}\",\n  \"node_path\": \"{}\",\n  \"oopz_proxy_port\": \"{}\",\n  \"disclaimer_accepted\": {},\n  \"auto_stop_on_exit\": {}\n}}\n",
+            "{{\n  \"launcher_path\": \"{}\",\n  \"game_path\": \"{}\",\n  \"leigod_path\": \"{}\",\n  \"uu_path\": \"{}\",\n  \"node_path\": \"{}\",\n  \"oopz_proxy_port\": \"{}\",\n  \"disclaimer_accepted\": {},\n  \"auto_stop_on_exit\": {},\n  \"with_launcher_update\": {}\n}}\n",
             json_escape(&self.launcher_path),
             json_escape(&self.game_path),
             json_escape(&self.leigod_path),
@@ -410,6 +433,7 @@ impl UserConfig {
             json_escape(&self.oopz_proxy_port),
             if self.disclaimer_accepted { "true" } else { "false" },
             if self.auto_stop_on_exit { "true" } else { "false" },
+            if self.with_launcher_update { "true" } else { "false" },
         );
         std::fs::write(Self::config_file(root), json).map_err(|e| e.to_string())
     }

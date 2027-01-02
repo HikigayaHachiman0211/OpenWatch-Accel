@@ -1,5 +1,6 @@
 use crate::backend::{StatusSnapshot, GUIDE_SERVERS};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -79,6 +80,7 @@ pub struct ServerPingResult {
     pub addr: &'static str,
     pub region_key: &'static str,
     pub ms: Option<u32>,
+    pub via_accel: bool,
 }
 
 fn player_client_dir() -> Option<PathBuf> {
@@ -633,7 +635,67 @@ pub fn analyze_diagnostics(
     (items, telem)
 }
 
-pub fn ping_all_servers_concurrent() -> Vec<ServerPingResult> {
+fn region_covered_by_active(srv_reg: &str, active_reg: Option<&str>) -> bool {
+    let Some(act) = active_reg else {
+        return false;
+    };
+    if srv_reg == act {
+        return true;
+    }
+    matches!((srv_reg, act), ("sh", "cn") | ("cn", "sh"))
+}
+
+fn socks5_connect_rtt_ms(proxy_port: u16, addr: &str, timeout: Duration) -> Option<u32> {
+    let target = addr.to_socket_addrs().ok()?.next()?;
+    let IpAddr::V4(ip4) = target.ip() else {
+        return None;
+    };
+    let proxy_sa = SocketAddr::from(([127, 0, 0, 1], proxy_port));
+    let mut s = TcpStream::connect_timeout(&proxy_sa, Duration::from_millis(800)).ok()?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(timeout));
+    let _ = s.set_write_timeout(Some(timeout));
+
+    // SOCKS5 no-auth greeting
+    s.write_all(&[0x05, 0x01, 0x00]).ok()?;
+    let mut g_rep = [0u8; 2];
+    s.read_exact(&mut g_rep).ok()?;
+    if g_rep != [0x05, 0x00] {
+        return None;
+    }
+
+    // Measure actual SOCKS5 CONNECT through accelerator node (avoids TUN fake 1ms SYN-ACK)
+    let oct = ip4.octets();
+    let port_be = target.port().to_be_bytes();
+    let req = [
+        0x05, 0x01, 0x00, 0x01, oct[0], oct[1], oct[2], oct[3], port_be[0], port_be[1],
+    ];
+    let start = Instant::now();
+    s.write_all(&req).ok()?;
+    let mut hdr = [0u8; 4];
+    s.read_exact(&mut hdr).ok()?;
+    if hdr[0] != 0x05 || hdr[1] != 0x00 {
+        return None;
+    }
+    let tail_len = match hdr[3] {
+        0x01 => 6usize,
+        0x04 => 18usize,
+        0x03 => {
+            let mut lb = [0u8; 1];
+            s.read_exact(&mut lb).ok()?;
+            lb[0] as usize + 2
+        }
+        _ => return None,
+    };
+    let mut tail = vec![0u8; tail_len];
+    s.read_exact(&mut tail).ok()?;
+    Some(start.elapsed().as_millis().max(1) as u32)
+}
+
+pub fn ping_all_servers_concurrent(
+    active_region: Option<String>,
+    accel_socks_port: Option<u16>,
+) -> Vec<ServerPingResult> {
     let handles: Vec<_> = GUIDE_SERVERS
         .iter()
         .map(|srv| {
@@ -641,20 +703,33 @@ pub fn ping_all_servers_concurrent() -> Vec<ServerPingResult> {
             let name = srv.name;
             let addr = srv.addr;
             let region_key = srv.region_key;
+            let use_accel = accel_socks_port
+                .filter(|_| region_covered_by_active(region_key, active_region.as_deref()));
             std::thread::spawn(move || {
-                let start = Instant::now();
-                let ms = addr
-                    .to_socket_addrs()
-                    .ok()
-                    .and_then(|mut it| it.next())
-                    .and_then(|sa| TcpStream::connect_timeout(&sa, Duration::from_millis(2400)).ok())
-                    .map(|_| start.elapsed().as_millis().max(1) as u32);
+                let (ms, via_accel) = if let Some(p) = use_accel {
+                    (
+                        socks5_connect_rtt_ms(p, addr, Duration::from_millis(3200)),
+                        true,
+                    )
+                } else {
+                    let start = Instant::now();
+                    let direct_ms = addr
+                        .to_socket_addrs()
+                        .ok()
+                        .and_then(|mut it| it.next())
+                        .and_then(|sa| {
+                            TcpStream::connect_timeout(&sa, Duration::from_millis(2400)).ok()
+                        })
+                        .map(|_| start.elapsed().as_millis().max(1) as u32);
+                    (direct_ms, false)
+                };
                 ServerPingResult {
                     tag,
                     name,
                     addr,
                     region_key,
                     ms,
+                    via_accel,
                 }
             })
         })
@@ -813,6 +888,16 @@ mod tests {
         let (items, _) = analyze_diagnostics(&snap, &[], "");
         let codes: Vec<&str> = items.iter().map(|i| i.code.as_str()).collect();
         assert!(codes.contains(&"UU_NO_UDP_LIMIT"), "codes={:?}", codes);
+    }
+
+    #[test]
+    fn active_region_matching_covers_domestic_pair() {
+        assert!(region_covered_by_active("sh", Some("sh")));
+        assert!(region_covered_by_active("cn", Some("sh")));
+        assert!(region_covered_by_active("sh", Some("cn")));
+        assert!(region_covered_by_active("sg", Some("sg")));
+        assert!(!region_covered_by_active("sg", Some("sh")));
+        assert!(!region_covered_by_active("sg", None));
     }
 
     #[test]
