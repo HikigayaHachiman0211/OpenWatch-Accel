@@ -88,7 +88,7 @@ OpenWatch-Accel/
 ├─ LICENSE  .gitignore  README.md
 ```
 
-> `accelerator_adapt/bin/` 与 `accelerator_adapt/runtime/` 内的第三方二进制不入库，从源码运行时请按 [`accelerator_adapt/bin/README.md`](accelerator_adapt/bin/README.md) 补齐，或直接下载 Releases 完整便携包。
+> `accelerator_adapt/bin/` 与 `accelerator_adapt/runtime/` 内的第三方二进制不入库，从源码运行时请按 [`accelerator_adapt/bin/README.md`](accelerator_adapt/bin/README.md) 补齐，或直接下载 Releases 中的单文件安装包 / 完整便携包。
 
 ---
 
@@ -117,9 +117,11 @@ magnet:?xt=urn:btih:439c904fc7283b4f0e8cde3ad76dbbcb648798b9&dn=overwatch.-multi
 
 完整图文与排障步骤见 [`docs/QUICKSTART.md`](docs/QUICKSTART.md)，极速流程如下：
 
-1. 从 **Releases** 下载便携包并解压到独立目录（不要在压缩包预览中直接运行）。
+1. 从 **Releases** 选择分发方式：
+   - **推荐新手：单文件安装包** `OpenWatch_一键加速启动器_安装包_v2.3.1.exe`，双击按向导安装（默认 `%LOCALAPPDATA%\OpenWatchAccel`，免 UAC、支持自定义目录、可选桌面快捷方式，可从开始菜单卸载）。
+   - **免安装便携版：** 下载完整便携包并解压到独立目录，不要在压缩包预览中直接运行。
 2. 托盘彻底退出暴雪战网；若开启了 Clash Verge 等代理软件的 **TUN 模式**，请先关闭。
-3. 双击 `OpenWatch_一键启动器.exe`（完整版自动请求管理员权限以创建 `OWAccel` 虚拟网卡；国服轻量版纯用户态免 UAC），首次打开确认免责声明。
+3. 从桌面 / 开始菜单快捷方式或解压目录双击 `OpenWatch_一键启动器.exe`（完整版自动请求管理员权限以创建 `OWAccel` 虚拟网卡；仅保留单文件 exe 时以用户态运行），首次打开确认免责声明。
 4. 选择加速路径（雷神 / UU / 直连）和区服，点击 **「加速并打开启动器」**，在 OpenWatch 启动器内登录并点击 `Play`。
 5. 结束游戏后点击 **「停止并暂停计时」**，自动清理虚拟网卡并暂停雷神计时。
 

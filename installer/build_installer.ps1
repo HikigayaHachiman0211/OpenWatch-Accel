@@ -2,11 +2,11 @@
 <#
 Builds a self-contained Chinese Windows installer (.exe) for OpenWatch Accel using Inno Setup 6.
 Usage:
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 [-Version 2.3.0]
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 [-Version 2.3.1]
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '2.3.0',
+    [string]$Version = '2.3.1',
     [string]$StageDir = '',
     [string]$OutputDir = ''
 )
