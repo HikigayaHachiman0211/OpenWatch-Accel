@@ -48,6 +48,12 @@
       "enabled": false
     },
     {
+      "id": "cn-ct",
+      "name": "OpenWatch China Telecom BGP (Shandong / Beijing)",
+      "ip": "202.189.21.244",
+      "enabled": false
+    },
+    {
       "id": "cn-jn",
       "name": "OpenWatch China Jinan (GBS)",
       "ip": "43.249.194.61",

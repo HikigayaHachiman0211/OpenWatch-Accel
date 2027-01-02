@@ -2,7 +2,7 @@
 ; Build via: installer\build_installer.ps1
 
 #ifndef AppVersion
-  #define AppVersion "2.3.1"
+  #define AppVersion "2.3.2"
 #endif
 #ifndef StageDir
   #define StageDir "..\_installer_stage"

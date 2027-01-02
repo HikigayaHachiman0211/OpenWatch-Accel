@@ -49,6 +49,7 @@ OverwatchClient\Overwatch\_retail_\Overwatch.exe
 
 | 地区 | 服务器名称 | 实测特点 | 服务器地址 | 邀请码 / 添加方式 |
 | --- | --- | --- | --- | --- |
+| 🇨🇳 **国服电信 BGP（新）** | **国服山东/北京（电信 BGP）** | 国内电信 BGP，实测 ~33 ms / 0% 丢包（已适配雷神/UU） | `202.189.21.244:13726` | 启动器点 `Add` 添加，按服主公告注册 |
 | 🇨🇳 **国服上海（首选）** | **国服上海（腾讯云）** | 上海腾讯云 BGP，直连 ~27 ms / 0% 丢包（已适配雷神/UU） | `150.158.106.142:13726` | 启动器点 `Add` 添加，按服主公告注册 |
 | 🇨🇳 **国服济南** | **GBS' Server (China)** | 山东济南，直连 ~43 ms，官方列表内置 | `43.249.194.61:13726` | `OW1-F32NT-JoPtb-xnVmx-wB7f8` |
 | 🇸🇬 **新加坡** | Triple Fault's Server | 海外低延迟（走雷神加速 ~47 ms） | `35.213.172.108:13726` | `12bff186ee59a59f1a738550` |
@@ -62,7 +63,7 @@ OverwatchClient\Overwatch\_retail_\Overwatch.exe
 ## 第三步：一键加速与开玩
 
 1. **退出战网**，如正在使用 Clash Verge 等工具的 **TUN 模式** 请先关闭；
-2. 打开 OpenWatch：前往 [**最新 Release 页面**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/latest) 下载单文件安装包 **`OpenWatch-Accel-v2.3.1-setup.exe`** 并按中文向导安装（推荐新手，默认装入 `%LOCALAPPDATA%\OpenWatchAccel`，免 UAC）；或下载便携版 **`OpenWatch-Accel-v2.3.1-win-x64-portable.zip`** 解压到独立目录（不要在压缩包预览中直接双击），双击 **`OpenWatch_一键启动器.exe`**：
+2. 打开 OpenWatch：前往 [**最新 Release 页面**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/latest) 下载单文件安装包 **`OpenWatch-Accel-v2.3.2-setup.exe`** 并按中文向导安装（推荐新手，默认装入 `%LOCALAPPDATA%\OpenWatchAccel`，免 UAC）；或下载便携版 **`OpenWatch-Accel-v2.3.2-win-x64-portable.zip`** 解压到独立目录（不要在压缩包预览中直接双击），双击 **`OpenWatch_一键启动器.exe`**：
    - 首次运行会弹出免责声明，阅读同意后进入主界面；
    - **玩国服（上海/济南）**：日常可选 **直连启动**；跨网晚高峰抖动时选 **雷神加速**（走免费国服 BGP，完整 TCP+UDP）；
    - **玩外服（新加坡/北美/欧洲/澳服）**：**强烈推荐选雷神加速（唯一完整 TCP + UDP）**，内置 Mihomo TUN 自动接管全部对局流量；UU 因底层闭源限制无法代理对局 UDP 13730 易丢包，仅作登录备选；

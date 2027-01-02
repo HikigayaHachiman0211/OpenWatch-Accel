@@ -898,6 +898,7 @@ mod tests {
         assert!(region_covered_by_active("sg", Some("sg")));
         assert!(!region_covered_by_active("sg", Some("sh")));
         assert!(!region_covered_by_active("sg", None));
+        assert_eq!(crate::backend::map_server_to_region("202.189.21.244:13726"), Some("cn"));
     }
 
     #[test]

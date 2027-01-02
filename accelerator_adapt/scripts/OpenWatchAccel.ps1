@@ -89,7 +89,7 @@ $UuCnGameId = '57283d26a26c75115d1b0a9c'
 $UuOwnedGameIds = @($UuGameId, $UuCnGameId)
 $UuRegionMap = @{
     sh  = @{ GameId = $UuCnGameId; ZoneId = ''; ServerId = ''; Label = '国服 / 上海'; NodeMatch = '国服|上海|华东|电信|联通|移动|BGP|杭州|南京|广州|北京'; PreferZone = '上海|华东|BGP|多线|电信|智能|全区' }
-    cn  = @{ GameId = $UuCnGameId; ZoneId = ''; ServerId = ''; Label = '国服';        NodeMatch = '国服|电信|联通|移动|北京|上海|广州|杭州|济南|华东|华南|华北|BGP'; PreferZone = '山东|济南|华东|华北|BGP|多线|电信|智能|全区' }
+    cn  = @{ GameId = $UuCnGameId; ZoneId = ''; ServerId = ''; Label = '国服 / 电信 BGP'; NodeMatch = '国服|电信|联通|移动|北京|上海|广州|杭州|济南|山东|华东|华南|华北|BGP'; PreferZone = '山东|北京|济南|华东|华北|BGP|多线|电信|智能|全区' }
     sg  = @{ GameId = $UuGameId; ZoneId = '5e742ff204c215b746863958'; ServerId = '5b164531e3a8b2f7fd49cd7d'; Label = '亚服 / 新加坡';   NodeMatch = '新加坡' }
     na  = @{ GameId = $UuGameId; ZoneId = '5e742f6f04c215b7ca863958'; ServerId = '5e742f6f04c215b7ca86395a'; Label = '美服 / 所有服务器'; NodeMatch = '美|北美|洛杉矶|硅谷|圣何塞|西雅图|达拉斯|纽约|华盛顿|芝加哥|弗吉尼亚' }
     eu  = @{ GameId = $UuGameId; ZoneId = '5e74292f04c215b7a28639c0'; ServerId = '5e74292f04c215b7a28639c2'; Label = '欧服 / 所有服务器'; NodeMatch = '欧|法兰克福|德国|伦敦|英国|荷兰|巴黎|法国' }
@@ -765,7 +765,11 @@ function Start-UuBridge {
 function Test-UuBridgeTunnel {
     $node = Get-NodeExe
     if ($Region -in @('sh', 'cn')) {
-        $cnTargets = if ($Region -eq 'sh') { @('150.158.106.142', '43.249.194.61') } else { @('43.249.194.61', '150.158.106.142') }
+        $cnTargets = if ($Region -eq 'sh') {
+            @('150.158.106.142', '202.189.21.244', '43.249.194.61')
+        } else {
+            @('202.189.21.244', '43.249.194.61', '150.158.106.142')
+        }
         $lastErr = ''
         foreach ($tip in $cnTargets) {
             $probeArgs = @($UuProbe, '--proxy-port', [string]$UuSocksPort, '--timeout-ms', '8000', '--target-host', $tip, '--target-port', '13726', '--no-tls')
@@ -1019,7 +1023,7 @@ function Get-JoinLogDiscoveredIps([string]$Reg, [string[]]$SeedIps) {
 function Get-RegionFromServerLabel([string]$Label, [string]$HostName) {
     $l = ("$Label $HostName").ToLowerInvariant()
     if ($HostName -eq '150.158.106.142' -or $l -match 'shanghai|上海') { return 'sh' }
-    if ($HostName -eq '43.249.194.61' -or $l -match '\bchina\b|\bgbs\b|国服|中国|济南') { return 'cn' }
+    if ($HostName -in @('202.189.21.244','43.249.194.61') -or $l -match '\bchina\b|\bgbs\b|国服|中国|济南|山东|枣庄|北京|电信') { return 'cn' }
     if ($HostName -eq '35.213.172.108' -or $l -match 'singapore|\bsg\b|新加坡') { return 'sg' }
     if ($l -match 'japan|tokyo|osaka|\bjp\b|日本|日服') { return 'jp' }
     if ($l -match 'korea|seoul|\bkr\b|韩国|韩服') { return 'kr' }
@@ -1102,8 +1106,8 @@ function Get-SyncedAndActiveRegionIps([string]$Reg) {
 
 function Get-RegionTargetIps([string]$Reg) {
     $map = @{
-        sh  = @('150.158.106.142', '43.249.194.61')
-        cn  = @('43.249.194.61', '150.158.106.142')
+        sh  = @('150.158.106.142', '202.189.21.244', '43.249.194.61')
+        cn  = @('202.189.21.244', '43.249.194.61', '150.158.106.142')
         sg  = @('35.213.172.108')
         na  = @('172.233.155.136', '172.234.43.81', '132.145.201.135', '159.195.232.123')
         eu  = @('35.207.93.2', '104.111.32.148')
@@ -1517,8 +1521,8 @@ function Start-Leigod {
     $cfg = Read-ServerConfig
     $regionTargets = @(Get-RegionTargetIps -Reg $Region)
     $regionProbeMap = @{
-        sh  = @('150.158.106.142', '43.249.194.61')
-        cn  = @('43.249.194.61', '150.158.106.142')
+        sh  = @('150.158.106.142', '202.189.21.244', '43.249.194.61')
+        cn  = @('202.189.21.244', '43.249.194.61', '150.158.106.142')
         sg  = @('35.213.172.108')
         na  = @('172.233.155.136', '132.145.201.135', '172.234.43.81')
         eu  = @('35.207.93.2', '104.111.32.148')

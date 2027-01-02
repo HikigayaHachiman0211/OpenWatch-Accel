@@ -1077,7 +1077,7 @@ impl App {
                     .min_by_key(|(m, _)| *m);
                 if let Some((ms, name)) = fastest {
                     self.log(format!(
-                        "[全服测速] 完成 7 服并发测速，当前最低延迟：{} ({} ms)",
+                        "[全服测速] 完成 8 服并发测速，当前最低延迟：{} ({} ms)",
                         name, ms
                     ));
                     self.toast = Some((format!("✓ 测速完成 · 当前最快：{} ({} ms)", name, ms), true));
@@ -1714,7 +1714,7 @@ impl App {
             nav_item(NavTab::Dashboard, icons::ZAP, "加速与启动", None),
             nav_item(NavTab::Diagnostics, icons::RADAR, "诊断与测速", diag_badge),
             nav_item(NavTab::Installer, icons::DOWNLOAD, "下载与安装", inst_badge),
-            nav_item(NavTab::Guide, icons::COMPASS, "新手与区服", Some("7 服".into())),
+            nav_item(NavTab::Guide, icons::COMPASS, "新手与区服", Some("8 服".into())),
             nav_item(NavTab::Settings, icons::SLIDERS, "路径与环境", None),
             nav_item(NavTab::Logs, icons::TERMINAL, "运行日志", log_count),
             nav_item(NavTab::About, icons::INFO, "关于项目", Some("开源".into())),
@@ -2714,7 +2714,7 @@ impl App {
         let fastest_ms = self.server_pings.iter().filter_map(|p| p.ms).min();
         let mut ping_col = column![row![
             icons::svg_icon(icons::RADAR, 15.0, theme::CYAN),
-            text("一、全区服实时延迟雷达（7 服并发直连/经当前路由测速）")
+            text("一、全区服实时延迟雷达（8 服并发直连/经当前路由测速）")
                 .size(13)
                 .color(theme::TEXT_PRIMARY)
                 .font(Font {
@@ -2736,7 +2736,7 @@ impl App {
 
         if self.server_pings.is_empty() {
             ping_col = ping_col.push(
-                text("点击右上角「一键全服测速」，2 秒内并发探测国服上海、国服济南、新加坡、美西、美东、欧服和大洋洲延迟。")
+                text("点击右上角「一键全服测速」，2 秒内并发探测国服电信 BGP (202.189)、国服上海、国服济南、新加坡、美西、美东、欧服和大洋洲延迟。")
                     .size(12)
                     .color(theme::TEXT_SECONDARY),
             );
@@ -4270,7 +4270,7 @@ impl App {
                                 weight: iced::font::Weight::Bold,
                                 ..FONT_UI
                             }),
-                        container(text("v2.3.0").size(11).color(theme::AMBER_HI))
+                        container(text(concat!("v", env!("CARGO_PKG_VERSION"))).size(11).color(theme::AMBER_HI))
                             .padding([2, 8])
                             .style(theme::badge_style(
                                 theme::AMBER_BG,

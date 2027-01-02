@@ -7,8 +7,8 @@
 
 **《守望先锋 1》（OW1 `1.74`）OpenWatch 社区怀旧服一键加速启动器与安装助手**（Windows 10 / 11 x64，零运行库依赖）—— 内置专用 Mihomo TUN（`OWAccel`），直接复用本机已登录的 **雷神加速器** 专线，一站式完成游戏包安装、防黑屏配置、低延迟加速、自动跟随换服与中文报错诊断。
 
-- **立即下载最新版本**：[**前往 Releases 下载页**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/latest)（当前 **`v2.3.1`**，内置 OpenWatch Launcher `v1.0.25`）
-- **新手图文全教程**：[`docs/QUICKSTART.md`](docs/QUICKSTART.md)（含全部 7 个社区服地址与邀请码）
+- **立即下载最新版本**：[**前往 Releases 下载页**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/latest)（当前 **`v2.3.2`**，内置 OpenWatch Launcher `v1.0.25`）
+- **新手图文全教程**：[`docs/QUICKSTART.md`](docs/QUICKSTART.md)（含全部 8 个社区服地址与邀请码）
 - **项目仓库 / 作者**：[OpenWatch-Accel](https://github.com/HikigayaHachiman0211/OpenWatch-Accel) · [@HikigayaHachiman0211](https://github.com/HikigayaHachiman0211)
 
 ---
@@ -21,8 +21,8 @@
 
 | 下载文件 | 推荐人群 | 用法 |
 | --- | --- | --- |
-| [**`OpenWatch-Accel-v2.3.1-setup.exe`**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/download/v2.3.1/OpenWatch-Accel-v2.3.1-setup.exe)（约 50 MB） | **绝大多数玩家（强烈推荐）** | 双击按中文向导一路「下一步」安装（默认 `%LOCALAPPDATA%\OpenWatchAccel`，免管理员安装、自动建桌面快捷方式、支持干净卸载） |
-| [**`OpenWatch-Accel-v2.3.1-win-x64-portable.zip`**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/download/v2.3.1/OpenWatch-Accel-v2.3.1-win-x64-portable.zip)（约 68 MB） | 免安装绿色版玩家 | 解压到独立目录（**不要在压缩包预览中直接双击**），运行 `OpenWatch_一键启动器.exe` |
+| [**`OpenWatch-Accel-v2.3.2-setup.exe`**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/download/v2.3.2/OpenWatch-Accel-v2.3.2-setup.exe)（约 50 MB） | **绝大多数玩家（强烈推荐）** | 双击按中文向导一路「下一步」安装（默认 `%LOCALAPPDATA%\OpenWatchAccel`，免管理员安装、自动建桌面快捷方式、支持干净卸载） |
+| [**`OpenWatch-Accel-v2.3.2-win-x64-portable.zip`**](https://github.com/HikigayaHachiman0211/OpenWatch-Accel/releases/download/v2.3.2/OpenWatch-Accel-v2.3.2-win-x64-portable.zip)（约 68 MB） | 免安装绿色版玩家 | 解压到独立目录（**不要在压缩包预览中直接双击**），运行 `OpenWatch_一键启动器.exe` |
 
 > 安装包未购买商业代码签名，若 Windows Defender SmartScreen 提示“未知发布者”，可点击「更多信息 → 仍要运行」，并在运行前对照 `SHA256SUMS.txt` 校验文件哈希。
 
@@ -44,7 +44,7 @@
 1. **彻底退出暴雪战网**（检查电脑右下角系统托盘）；若开启了 Clash Verge 等代理软件的 **TUN 模式**，请先关闭。
 2. 打开桌面的 **「OpenWatch 一键加速启动器」**（首次运行确认免责声明）。
 3. **选择加速模式与区服**：
-   - **玩国服上海（`150.158.106.142`）/ 国服济南（`43.249.194.61`）**：日常可选 **直连启动**；跨网晚高峰抖动时选 **雷神加速**（免费国服 BGP）。
+   - **玩国服（电信 BGP `202.189.21.244` / 上海 `150.158.106.142` / 济南 `43.249.194.61`）**：日常可选 **直连启动**；跨网晚高峰抖动时选 **雷神加速**（免费国服 BGP，三服共用国内路由无感切换）。
    - **玩新加坡 / 美服 / 欧服 / 澳服**：**强烈推荐选「雷神加速（TCP + UDP）」**，点 **「加速并打开启动器」** → 在 OpenWatch 中用**全新独立密码**（勿填战网密码）注册登录并点 `Play` 开玩！
 4. **防忘停雷神**：默认开启 **「退游 60s 自动停雷神」**，退出游戏后自动倒计时停止加速并暂停雷神计时；也可手动点击 **「停止并暂停计时」**。
 
@@ -71,7 +71,7 @@
 
 - **全内置零依赖（Rust + `iced 0.14` 原生桌面控制台）**：彻底移除 Netch 等第三方代理前端，静态链接零 VC++ 运行库依赖；内嵌专属图标与七标签导航（**加速与启动 / 诊断与测速 / 下载与安装 / 新手与区服 / 路径与环境 / 运行日志 / 关于项目**）。
 - **下载与一键安装中心**：内置 OW1 `1.74` 磁力/百度网盘获取入口、本地游戏压缩包一键修复 `.baiduyun.p.downloading` 后缀 + 校验 + 7z 进度解压 + 自动写防黑屏参数、最新版 OpenWatch 启动器多通道加速下载（含纯 Rust SHA-256 强制校验）与缺失运行组件一键补齐。
-- **智能中文报错诊断 & 7 服并发测速雷达**：自动联动读取 OpenWatch 启动器报告、对局 8 路 UDP 探针日志与加速桥日志，覆盖 16+ 条常见故障中文解析与一键修复，支持一键复制自动脱敏的求助报告；内置 7 区服并发测速（TUN 开启时直走上游 SOCKS5 实测，避免假握手 `1 ms` 误报）。
+- **智能中文报错诊断 & 8 服并发测速雷达**：自动联动读取 OpenWatch 启动器报告、对局 8 路 UDP 探针日志与加速桥日志，覆盖 16+ 条常见故障中文解析与一键修复，支持一键复制自动脱敏的求助报告；内置 8 区服并发测速（TUN 开启时直走上游 SOCKS5 实测，避免假握手 `1 ms` 误报）。
 - **大厅延迟修正 & 自动换服 & 更新加速**：内置事件驱动 `13724/13726` 预建连桥接（`leigod_lobby_warm.mjs`），解决通用 TUN 假 `SYN-ACK` 导致启动器延迟虚高的问题；每 4 秒同步 OpenWatch 选服自动切换节点（对局中防断线保护）；可选 **「加速启动器更新」** 开关加速拉取 `http://172.234.43.81/openwatch`。
 
 ---
@@ -119,7 +119,7 @@ cargo build --release --locked --manifest-path ow_launcher_ui\Cargo.toml
 
 # 2. （可选）使用 Inno Setup 6 编译单文件中文安装程序
 winget install JRSoftware.InnoSetup
-powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 -Version 2.3.1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 -Version 2.3.2
 ```
 
 ### 命令行单独调用加速脚本

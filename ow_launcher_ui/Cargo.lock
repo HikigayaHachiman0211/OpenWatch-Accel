@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "ow_launcher_ui"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "iced",
  "rfd",

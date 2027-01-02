@@ -336,7 +336,7 @@ impl std::fmt::Display for RegionOption {
 
 pub const REGIONS: [RegionOption; 9] = [
     RegionOption { key: "sh",  short_name: "国服上海", label: "国服上海 (SH · 腾讯云 150.158)" },
-    RegionOption { key: "cn",  short_name: "国服济南", label: "国服济南 (CN · GBS 43.249)" },
+    RegionOption { key: "cn",  short_name: "国服电信/济南", label: "国服电信 / 济南 (CN · 202.189 / 43.249)" },
     RegionOption { key: "sg",  short_name: "新加坡",   label: "新加坡 (SG · 海外低延迟)" },
     RegionOption { key: "jp",  short_name: "日服",     label: "日服 (JP · 预置/自建日服)" },
     RegionOption { key: "kr",  short_name: "韩服",     label: "韩服 (KR · 预置/自建韩服)" },
@@ -355,8 +355,9 @@ pub struct GuideServerRow {
     pub region_key: &'static str,
 }
 
-pub const GUIDE_SERVERS: [GuideServerRow; 7] = [
-    GuideServerRow { tag: "CN-SH", name: "国服上海 (腾讯云)", note: "直连 ~27ms · 0% 丢包 · 首选", addr: "150.158.106.142:13726", code: "", region_key: "sh" },
+pub const GUIDE_SERVERS: [GuideServerRow; 8] = [
+    GuideServerRow { tag: "CN-CT", name: "国服电信 BGP (山东/北京)", note: "直连 ~33ms · 0% 丢包 · 热门国服", addr: "202.189.21.244:13726", code: "", region_key: "cn" },
+    GuideServerRow { tag: "CN-SH", name: "国服上海 (腾讯云)", note: "直连 ~27ms · 0% 丢包 · 华东首选", addr: "150.158.106.142:13726", code: "", region_key: "sh" },
     GuideServerRow { tag: "CN-JN", name: "国服济南 GBS", note: "直连 ~43ms · 官方内置", addr: "43.249.194.61:13726", code: "OW1-F32NT-JoPtb-xnVmx-wB7f8", region_key: "cn" },
     GuideServerRow { tag: "SG",    name: "新加坡 Triple Fault", note: "海外低延迟 · ~47ms 加速", addr: "35.213.172.108:13726", code: "12bff186ee59a59f1a738550", region_key: "sg" },
     GuideServerRow { tag: "NA-W",  name: "美西洛杉矶 NA West", note: "比美东快 ~60ms", addr: "172.233.155.136:13726", code: "east-d86196", region_key: "na" },
@@ -604,7 +605,7 @@ pub fn map_server_to_region(server: &str) -> Option<&'static str> {
     let host = s.split(':').next().unwrap_or(&s);
     match host {
         "150.158.106.142" => Some("sh"),
-        "43.249.194.61" => Some("cn"),
+        "202.189.21.244" | "43.249.194.61" => Some("cn"),
         "35.213.172.108" => Some("sg"),
         "glorpwatch.duckdns.org"
         | "132.145.201.135"
