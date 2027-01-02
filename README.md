@@ -79,6 +79,7 @@ OpenWatch-Accel/
 │  ├─ config/servers.json          # 社区服 IP 与端口清单
 │  ├─ bin/README.md                # 第三方二进制放置、来源与校验说明
 │  └─ README.md                    # 适配层技术说明与排障手册
+├─ installer/                      # Inno Setup 6 单文件中文安装程序脚本、语言包与向导配图
 ├─ docs/
 │  ├─ QUICKSTART.md                # 玩家 3 分钟上手指南（国服 & 外服通用）
 │  └─ BUILD.md                     # 从源码构建、便携包组装与 CI 发布说明

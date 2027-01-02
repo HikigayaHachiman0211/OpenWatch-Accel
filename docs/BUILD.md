@@ -71,11 +71,18 @@ OpenWatch_加速工具/
 
 > 仅保留 `OpenWatch_一键启动器.exe`（不带 `accelerator_adapt/`）时，程序会自动切换为**国服免提权轻量模式**，不弹 UAC、专注体检、直连测速与一键防黑屏。
 
-## 4. Release 打包与合规核查
+## 4. Release 打包与一键安装包（Inno Setup 6）
 
-1. **绝不打包**：游戏客户端本体（`Overwatch.exe` / `.7z`）、`accelerator_adapt/state/`、`accelerator_adapt/research/`、`openwatch_launcher_config.json`（保留首次启动免责声明弹窗）、个人账号登录缓存。
-2. **UTF-8 文件名打包**：使用 7-Zip `-tzip -mcu=on` 打包并执行 `7z t` 校验，随包附带 `SHA256SUMS.txt`。
-3. **第三方许可**：若 Release 便携包附带 Mihomo（GPL-3.0）等组件，请保留对应许可证说明与上游源码链接。
+1. **构建单文件中文安装程序（推荐给群友/新手分发）**：
+   - 安装 Inno Setup 6：`winget install JRSoftware.InnoSetup`
+   - 在已补齐运行组件的目录执行：
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build_installer.ps1 -Version 2.3.0
+     ```
+   - 自动产出带专属图标、暗黑战术欢迎图、免责声明页、桌面/开始菜单快捷方式与标准卸载程序的单文件安装包 `OpenWatch_一键加速启动器_安装包_v2.3.0.exe`（LZMA2 固实压缩约 `50 MB`，安装到用户可写的 `%LOCALAPPDATA%\OpenWatchAccel`，免 UAC 安装且支持自定义路径）。
+2. **绝不打包**：游戏客户端本体（`Overwatch.exe` / `.7z`）、`accelerator_adapt/state/`、`accelerator_adapt/research/`、`openwatch_launcher_config.json`（保留首次启动免责声明弹窗）、个人账号登录缓存。
+3. **UTF-8 文件名便携 ZIP 打包**：使用 7-Zip `-tzip -mcu=on` 打包并执行 `7z t` 校验，随包附带 `SHA256SUMS.txt`。
+4. **第三方许可**：若 Release 安装包或便携包附带 Mihomo（GPL-3.0）等组件，请保留对应许可证说明与上游源码链接。
 
 ## 5. 常见构建排障
 
